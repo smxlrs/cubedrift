@@ -13,6 +13,7 @@ import com.kubodrift.app.cube.MoveLayer
 import com.kubodrift.app.megaminx.MegaminxFace
 import com.kubodrift.app.megaminx.MegaminxMove
 import com.kubodrift.app.megaminx.MegaminxState
+import com.kubodrift.app.pyraminx.PyraminxAxis
 import com.kubodrift.app.pyraminx.PyraminxFace
 import com.kubodrift.app.pyraminx.PyraminxMove
 import com.kubodrift.app.pyraminx.PyraminxState
@@ -24,6 +25,7 @@ import com.kubodrift.app.square1.Square1State
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.FloatBuffer
+import java.util.concurrent.atomic.AtomicInteger
 import javax.microedition.khronos.egl.EGLConfig
 import javax.microedition.khronos.opengles.GL10
 import kotlin.math.PI
@@ -170,12 +172,18 @@ class CubeRenderer : GLSurfaceView.Renderer {
     private lateinit var stickerMesh: MeshData
     private lateinit var arrowMesh: MeshData
     private lateinit var sliceBeltArrowMesh: MeshData
+    @Volatile
     private var pyraminxPieces: List<PyraminxPieceMesh>? = null
+    @Volatile
     private var skewbPieces: List<SkewbPieceMesh>? = null
+    @Volatile
     private var megaminxPieces: List<MegaminxPieceMesh>? = null
     private var megaminxCoreMesh: MeshData? = null
+    @Volatile
     private var square1Meshes: Square1Meshes? = null
+    @Volatile
     private var mirrorPieces: Array<ShapeModPieceMesh?>? = null
+    @Volatile
     private var mastermorphixPieces: Array<ShapeModPieceMesh?>? = null
     private var shapeModCoreMesh: MeshData? = null
     private var mastermorphixCoreMesh: MeshData? = null
@@ -394,6 +402,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
     private var frameCenterX = 0.50f
     private var frameCenterY = 0.44f
     private var frameDiveEase = 0f
+    private var lastFloatY = 0f
 
     private val mainHandler = Handler(Looper.getMainLooper())
 
@@ -402,6 +411,287 @@ class CubeRenderer : GLSurfaceView.Renderer {
 
     var onAnimationFinished: ((Long) -> Unit)? = null
     var onMoveQueueFinished: ((Long) -> Unit)? = null
+    var onHandTwistCommitted: ((HandTwistCommit) -> Unit)? = null
+
+    private val pendingHandTwistCommits = AtomicInteger(0)
+
+    // Pick matrix snapshot updated every frame on GL thread for accurate ray unprojection
+    private val pickLock = Any()
+    private val snapMvp = FloatArray(16)
+    private var snapVw = 0f
+    private var snapVh = 0f
+    private var snapReady = false
+
+    // Real-time interactive hand-twist state machine (Scheme B: live drag + magnetic snap)
+    private enum class HandTwistPhase { IDLE, PENDING, DRAGGING, SNAPPING }
+    private val handTwistLock = Any()
+    private var htPhase = HandTwistPhase.IDLE
+    private var htStartX = 0f
+    private var htStartY = 0f
+    private var htCandidates: List<TwistCandidate> = emptyList()
+    private var htLocked: TwistCandidate? = null
+    private var htLiveAngleDeg = 0f
+    private var htAngularVelDegPerSec = 0f
+    private var htLastMoveNs = 0L
+    private var htSnapStartDeg = 0f
+    private var htSnapTargetDeg = 0f
+    private var htSnapStartNs = 0L
+    private var htSnapDurationMs = 120f
+
+    fun ackHandTwistCommit() {
+        pendingHandTwistCommits.updateAndGet { (it - 1).coerceAtLeast(0) }
+    }
+
+    fun isHandTwistActive(): Boolean = synchronized(handTwistLock) {
+        htPhase == HandTwistPhase.DRAGGING || htPhase == HandTwistPhase.SNAPPING
+    }
+
+    fun cancelHandTwist() {
+        synchronized(handTwistLock) {
+            htPhase = HandTwistPhase.IDLE
+            htCandidates = emptyList()
+            htLocked = null
+            htLiveAngleDeg = 0f
+            htAngularVelDegPerSec = 0f
+        }
+        pendingHandTwistCommits.set(0)
+    }
+
+    private fun hasActiveProgrammaticAnimation(): Boolean = when {
+        renderModePyraminx -> activePyraminxAnim != null || synchronized(pyraQueueLock) { activePyraQueueId >= 0L }
+        renderModeSkewb -> activeSkewbAnim != null || synchronized(skewbQueueLock) { activeSkewbQueueId >= 0L }
+        renderModeMegaminx -> activeMegaminxAnim != null || synchronized(megaQueueLock) { activeMegaQueueId >= 0L }
+        renderModeSquare1 -> activeSquare1Anim != null || synchronized(sq1QueueLock) { activeSq1QueueId >= 0L }
+        renderModeMirror || renderModeMastermorphix ->
+            activeShapeModAnim != null || synchronized(shapeModQueueLock) { activeShapeModQueueId >= 0L }
+        else -> activeAnim != null || synchronized(queueLock) { activeQueueId >= 0L }
+    }
+
+    private fun applyCommitOnGlThread(res: HandTwistResolution, onGlThread: Boolean) {
+        when (val commit = res.commit) {
+            is HandTwistCommit.NxN -> targetState = targetState.applyMoves(commit.moves)
+            is HandTwistCommit.ShapeMod -> targetShapeModState = targetShapeModState.applyMoves(commit.moves)
+            is HandTwistCommit.Pyraminx -> targetPyraminxState = targetPyraminxState.applyMove(commit.move)
+            is HandTwistCommit.Skewb -> targetSkewbState = targetSkewbState.applyMove(commit.move)
+            is HandTwistCommit.Megaminx -> targetMegaminxState = targetMegaminxState.applyMove(commit.move)
+            is HandTwistCommit.Square1 -> targetSquare1State = targetSquare1State.applyMove(commit.move)
+        }
+        val comp = res.cameraComp
+        if (comp != null) {
+            val nextQuat: FloatArray
+            synchronized(cameraLock) {
+                val qComp = quatFromAxisAngle(comp.axisX, comp.axisY, comp.axisZ, comp.angleDeg)
+                nextQuat = normalizeQuat(mulQuat(rotQuat, qComp))
+                System.arraycopy(nextQuat, 0, rotQuat, 0, 4)
+                if (onGlThread) {
+                    System.arraycopy(nextQuat, 0, frameQuat, 0, 4)
+                }
+            }
+            if (onGlThread) {
+                quatToMatrix(nextQuat, cubeWorldRotMatrix)
+                Matrix.setIdentityM(cubeTransform, 0)
+                Matrix.translateM(cubeTransform, 0, 0f, lastFloatY, 0f)
+                Matrix.multiplyMM(tempMatrix, 0, cubeTransform, 0, cubeWorldRotMatrix, 0)
+                System.arraycopy(tempMatrix, 0, cubeTransform, 0, 16)
+                synchronized(pickLock) {
+                    Matrix.multiplyMM(snapMvp, 0, vpMatrix, 0, cubeTransform, 0)
+                }
+            }
+        }
+        pendingHandTwistCommits.incrementAndGet()
+        mainHandler.post { onHandTwistCommitted?.invoke(res.commit) }
+    }
+
+    fun beginHandTwist(x: Float, y: Float, density: Float): Boolean {
+        synchronized(cameraLock) {
+            if (scanDiveActive || faceTransitionActive) return false
+        }
+        if (hasActiveProgrammaticAnimation()) return false
+
+        // Atomically finalize any in-flight snap so fast consecutive swipes never drop a turn
+        var prevRes: HandTwistResolution? = null
+        synchronized(handTwistLock) {
+            if (htPhase == HandTwistPhase.SNAPPING) {
+                val locked = htLocked
+                if (locked != null) {
+                    prevRes = HandTwistEngine.resolveCommit(locked.target, htSnapTargetDeg)
+                }
+                htPhase = HandTwistPhase.IDLE
+                htCandidates = emptyList()
+                htLocked = null
+                htLiveAngleDeg = 0f
+                htAngularVelDegPerSec = 0f
+            }
+        }
+        if (prevRes != null) {
+            applyCommitOnGlThread(prevRes!!, onGlThread = false)
+        }
+
+        val mvpCopy = FloatArray(16)
+        val vw: Float
+        val vh: Float
+        synchronized(pickLock) {
+            if (!snapReady) return false
+            System.arraycopy(snapMvp, 0, mvpCopy, 0, 16)
+            vw = snapVw
+            vh = snapVh
+        }
+        val activeMvp = prevRes?.cameraComp?.let { c ->
+            val rotMvp = FloatArray(16)
+            HandTwistEngine.postRotateMat4(rotMvp, mvpCopy, c.axisX, c.axisY, c.axisZ, c.angleDeg)
+            rotMvp
+        } ?: mvpCopy
+        val invMvp = FloatArray(16)
+        if (!HandTwistEngine.invertMat4(invMvp, activeMvp)) return false
+        val ray = HandTwistEngine.unprojectRay(invMvp, vw, vh, x, y) ?: return false
+        val (ro, rd) = ray
+
+        val candidates: List<TwistCandidate> = when {
+            renderModePyraminx -> HandTwistEngine.pickPyraminx(ro, rd, activeMvp, vw, vh)
+            renderModeSkewb -> HandTwistEngine.pickSkewb(ro, rd, activeMvp, vw, vh)
+            renderModeMegaminx -> HandTwistEngine.pickMegaminx(ro, rd, activeMvp, vw, vh)
+            renderModeSquare1 -> {
+                val meshes = square1Meshes ?: Square1MeshBuilder.buildMeshes().also { square1Meshes = it }
+                HandTwistEngine.pickSquare1(ro, rd, activeMvp, vw, vh, targetSquare1State, meshes)
+            }
+            renderModeMirror -> HandTwistEngine.pickMirror(ro, rd, activeMvp, vw, vh, targetShapeModState)
+            renderModeMastermorphix -> {
+                val pieces = mastermorphixPieces ?: ShapeModMeshBuilder.buildMastermorphixPieces().also { mastermorphixPieces = it }
+                HandTwistEngine.pickMastermorphix(ro, rd, activeMvp, vw, vh, targetShapeModState, pieces)
+            }
+            else -> HandTwistEngine.pickNxN(ro, rd, activeMvp, vw, vh, targetState.size)
+        }
+        if (candidates.isEmpty()) return false
+
+        synchronized(handTwistLock) {
+            htPhase = HandTwistPhase.PENDING
+            htStartX = x
+            htStartY = y
+            htCandidates = candidates
+            htLocked = null
+            htLiveAngleDeg = 0f
+            htAngularVelDegPerSec = 0f
+            htLastMoveNs = SystemClock.elapsedRealtimeNanos()
+        }
+        return true
+    }
+
+    /**
+     * Updates active hand-twist gesture.
+     * Returns: 0 = released to camera rotation, 1 = pending threshold, 2 = actively dragging layer.
+     */
+    fun updateHandTwist(x: Float, y: Float, density: Float): Int {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        val thresholdPx = 9f * density.coerceAtLeast(1f)
+        synchronized(handTwistLock) {
+            when (htPhase) {
+                HandTwistPhase.IDLE, HandTwistPhase.SNAPPING -> return 0
+                HandTwistPhase.PENDING -> {
+                    val dx = x - htStartX
+                    val dy = y - htStartY
+                    if (hypot(dx, dy) < thresholdPx) return 1
+                    val locked = HandTwistEngine.lockCandidate(htCandidates, dx, dy)
+                    if (locked == null) {
+                        htPhase = HandTwistPhase.IDLE
+                        htCandidates = emptyList()
+                        return 0
+                    }
+                    htPhase = HandTwistPhase.DRAGGING
+                    htLocked = locked
+                    htLiveAngleDeg = HandTwistEngine.dragAngleDeg(locked, dx, dy)
+                    htAngularVelDegPerSec = 0f
+                    htLastMoveNs = nowNs
+                    return 2
+                }
+                HandTwistPhase.DRAGGING -> {
+                    val locked = htLocked ?: run {
+                        htPhase = HandTwistPhase.IDLE
+                        return 0
+                    }
+                    val dx = x - htStartX
+                    val dy = y - htStartY
+                    val nextAngle = HandTwistEngine.dragAngleDeg(locked, dx, dy)
+                    val dtSec = ((nowNs - htLastMoveNs).coerceIn(1_000_000L, 100_000_000L)) / 1_000_000_000f
+                    val instVel = (nextAngle - htLiveAngleDeg) / dtSec
+                    htAngularVelDegPerSec = htAngularVelDegPerSec * 0.45f + instVel * 0.55f
+                    htLiveAngleDeg = nextAngle
+                    htLastMoveNs = nowNs
+                    return 2
+                }
+            }
+        }
+    }
+
+    fun endHandTwist(cancelled: Boolean) {
+        val nowNs = SystemClock.elapsedRealtimeNanos()
+        synchronized(handTwistLock) {
+            when (htPhase) {
+                HandTwistPhase.PENDING -> {
+                    htPhase = HandTwistPhase.IDLE
+                    htCandidates = emptyList()
+                    htLocked = null
+                }
+                HandTwistPhase.DRAGGING -> {
+                    val locked = htLocked
+                    if (locked == null) {
+                        htPhase = HandTwistPhase.IDLE
+                        return
+                    }
+                    val targetDeg = HandTwistEngine.resolveSnapAngle(
+                        target = locked.target,
+                        dragAngleDeg = htLiveAngleDeg,
+                        angularVelDegPerSec = htAngularVelDegPerSec,
+                        cancelled = cancelled
+                    )
+                    htPhase = HandTwistPhase.SNAPPING
+                    htSnapStartDeg = htLiveAngleDeg
+                    htSnapTargetDeg = targetDeg
+                    htSnapStartNs = nowNs
+                    htSnapDurationMs = (65f + abs(targetDeg - htLiveAngleDeg) * 1.15f).coerceIn(75f, 185f)
+                }
+                else -> Unit
+            }
+        }
+    }
+
+    private fun advanceHandTwistForFrame(nowNs: Long): LiveTwistRender? {
+        var pendingRes: HandTwistResolution? = null
+        val live: LiveTwistRender? = synchronized(handTwistLock) {
+            when (htPhase) {
+                HandTwistPhase.DRAGGING -> {
+                    val locked = htLocked ?: return@synchronized null
+                    LiveTwistRender(locked.target, htLiveAngleDeg)
+                }
+                HandTwistPhase.SNAPPING -> {
+                    val locked = htLocked ?: run {
+                        htPhase = HandTwistPhase.IDLE
+                        return@synchronized null
+                    }
+                    val elapsedMs = (nowNs - htSnapStartNs) / 1_000_000f
+                    val rawT = (elapsedMs / htSnapDurationMs.coerceAtLeast(1f)).coerceIn(0f, 1f)
+                    if (rawT >= 1f) {
+                        pendingRes = HandTwistEngine.resolveCommit(locked.target, htSnapTargetDeg)
+                        htPhase = HandTwistPhase.IDLE
+                        htCandidates = emptyList()
+                        htLocked = null
+                        htLiveAngleDeg = 0f
+                        htAngularVelDegPerSec = 0f
+                        null
+                    } else {
+                        val inv = 1f - rawT
+                        val easeOut = 1f - inv * inv * inv
+                        val curDeg = htSnapStartDeg + (htSnapTargetDeg - htSnapStartDeg) * easeOut
+                        LiveTwistRender(locked.target, curDeg)
+                    }
+                }
+                else -> null
+            }
+        }
+        if (pendingRes != null) {
+            applyCommitOnGlThread(pendingRes!!, onGlThread = true)
+        }
+        return live
+    }
 
     private val bodyColor = floatArrayOf(0.085f, 0.095f, 0.125f)
     private val coreColor = floatArrayOf(0.055f, 0.067f, 0.094f)
@@ -447,33 +737,76 @@ class CubeRenderer : GLSurfaceView.Renderer {
     }
 
     fun setRenderModePyraminx(enabled: Boolean) {
-        renderModePyraminx = enabled
+        if (renderModePyraminx != enabled) {
+            renderModePyraminx = enabled
+            if (!enabled) {
+                activePyraminxAnim = null
+                synchronized(pyraQueueLock) { activePyraQueueId = -1L; pyraQueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setRenderModeSkewb(enabled: Boolean) {
-        renderModeSkewb = enabled
+        if (renderModeSkewb != enabled) {
+            renderModeSkewb = enabled
+            if (!enabled) {
+                activeSkewbAnim = null
+                synchronized(skewbQueueLock) { activeSkewbQueueId = -1L; skewbQueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setRenderModeMegaminx(enabled: Boolean) {
-        renderModeMegaminx = enabled
+        if (renderModeMegaminx != enabled) {
+            renderModeMegaminx = enabled
+            if (!enabled) {
+                activeMegaminxAnim = null
+                synchronized(megaQueueLock) { activeMegaQueueId = -1L; megaQueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setRenderModeSquare1(enabled: Boolean) {
-        renderModeSquare1 = enabled
+        if (renderModeSquare1 != enabled) {
+            renderModeSquare1 = enabled
+            if (!enabled) {
+                activeSquare1Anim = null
+                synchronized(sq1QueueLock) { activeSq1QueueId = -1L; sq1QueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setRenderModeMirror(enabled: Boolean) {
-        renderModeMirror = enabled
+        if (renderModeMirror != enabled) {
+            renderModeMirror = enabled
+            if (!enabled && !renderModeMastermorphix) {
+                activeShapeModAnim = null
+                synchronized(shapeModQueueLock) { activeShapeModQueueId = -1L; shapeModQueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setRenderModeMastermorphix(enabled: Boolean) {
-        renderModeMastermorphix = enabled
+        if (renderModeMastermorphix != enabled) {
+            renderModeMastermorphix = enabled
+            if (!enabled && !renderModeMirror) {
+                activeShapeModAnim = null
+                synchronized(shapeModQueueLock) { activeShapeModQueueId = -1L; shapeModQueueMoves = emptyList() }
+            }
+            cancelHandTwist()
+        }
     }
 
     fun setShapeModStaticState(state: SuperCube3x3State) {
         synchronized(shapeModQueueLock) {
             if (activeShapeModQueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetShapeModState = state
         activeShapeModAnim = null
     }
@@ -483,6 +816,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activeShapeModAnim = null
             return
         }
+        cancelHandTwist()
         synchronized(shapeModQueueLock) {
             activeShapeModQueueId = -1L
             shapeModQueueMoves = emptyList()
@@ -502,6 +836,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(shapeModQueueLock) {
             if (request.id == lastSubmittedShapeModQueueId) return
             lastSubmittedShapeModQueueId = request.id
@@ -526,6 +861,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         synchronized(sq1QueueLock) {
             if (activeSq1QueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetSquare1State = state
         activeSquare1Anim = null
     }
@@ -535,6 +871,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activeSquare1Anim = null
             return
         }
+        cancelHandTwist()
         synchronized(sq1QueueLock) {
             activeSq1QueueId = -1L
             sq1QueueMoves = emptyList()
@@ -554,6 +891,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(sq1QueueLock) {
             if (request.id == lastSubmittedSq1QueueId) return
             lastSubmittedSq1QueueId = request.id
@@ -578,6 +916,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         synchronized(megaQueueLock) {
             if (activeMegaQueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetMegaminxState = state
         activeMegaminxAnim = null
     }
@@ -587,6 +926,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activeMegaminxAnim = null
             return
         }
+        cancelHandTwist()
         synchronized(megaQueueLock) {
             activeMegaQueueId = -1L
             megaQueueMoves = emptyList()
@@ -606,6 +946,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(megaQueueLock) {
             if (request.id == lastSubmittedMegaQueueId) return
             lastSubmittedMegaQueueId = request.id
@@ -630,6 +971,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         synchronized(skewbQueueLock) {
             if (activeSkewbQueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetSkewbState = state
         activeSkewbAnim = null
     }
@@ -639,6 +981,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activeSkewbAnim = null
             return
         }
+        cancelHandTwist()
         synchronized(skewbQueueLock) {
             activeSkewbQueueId = -1L
             skewbQueueMoves = emptyList()
@@ -658,6 +1001,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(skewbQueueLock) {
             if (request.id == lastSubmittedSkewbQueueId) return
             lastSubmittedSkewbQueueId = request.id
@@ -682,6 +1026,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         synchronized(pyraQueueLock) {
             if (activePyraQueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetPyraminxState = state
         activePyraminxAnim = null
     }
@@ -691,6 +1036,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activePyraminxAnim = null
             return
         }
+        cancelHandTwist()
         synchronized(pyraQueueLock) {
             activePyraQueueId = -1L
             pyraQueueMoves = emptyList()
@@ -710,6 +1056,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(pyraQueueLock) {
             if (request.id == lastSubmittedPyraQueueId) return
             lastSubmittedPyraQueueId = request.id
@@ -734,6 +1081,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         synchronized(queueLock) {
             if (activeQueueId >= 0L) return
         }
+        if (isHandTwistActive() || pendingHandTwistCommits.get() > 0) return
         targetState = state
         activeAnim = null
     }
@@ -743,6 +1091,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             activeAnim = null
             return
         }
+        cancelHandTwist()
         synchronized(queueLock) {
             activeQueueId = -1L
             queueMoves = emptyList()
@@ -762,6 +1111,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             return
         }
+        cancelHandTwist()
         synchronized(queueLock) {
             if (request.id == lastSubmittedQueueId) return
             lastSubmittedQueueId = request.id
@@ -1188,6 +1538,10 @@ class CubeRenderer : GLSurfaceView.Renderer {
     override fun onSurfaceChanged(gl: GL10?, width: Int, height: Int) {
         GLES20.glViewport(0, 0, width, height)
         viewportAspect = width.toFloat() / height.coerceAtLeast(1).toFloat()
+        synchronized(pickLock) {
+            snapVw = width.toFloat()
+            snapVh = height.toFloat()
+        }
         Matrix.perspectiveM(projMatrix, 0, 36f, viewportAspect, 1f, 60f)
         synchronized(cameraLock) {
             if (lockedToScanViewfinder && !faceTransitionActive && !scanDiveActive) {
@@ -1235,6 +1589,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         // Subtle idle floating motion for alive feel; smoothly locks dead-center during scan dive
         val floatSec = (nowNs - startTimeNs) / 1_000_000_000f
         val floatY = sin(floatSec * 1.4f) * 0.045f * (1f - diveEase)
+        lastFloatY = floatY
         val offsetX = (activeCenterX - 0.50f) * 2f * (activeCamDist - 1.5f) * TAN_HALF_FOV_Y * viewportAspect
         val offsetY = (0.50f - activeCenterY) * 2f * (activeCamDist - 1.5f) * TAN_HALF_FOV_Y
         val camX = -offsetX
@@ -1250,6 +1605,11 @@ class CubeRenderer : GLSurfaceView.Renderer {
         Matrix.translateM(cubeTransform, 0, 0f, floatY, 0f)
         Matrix.multiplyMM(tempMatrix, 0, cubeTransform, 0, cubeWorldRotMatrix, 0)
         System.arraycopy(tempMatrix, 0, cubeTransform, 0, 16)
+
+        synchronized(pickLock) {
+            Matrix.multiplyMM(snapMvp, 0, vpMatrix, 0, cubeTransform, 0)
+            if (snapVw > 1f && snapVh > 1f) snapReady = true
+        }
 
         GLES20.glEnableVertexAttribArray(aPosition)
         GLES20.glEnableVertexAttribArray(aNormal)
@@ -1293,6 +1653,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         var animShowArrow = true
         var animAngleDeg = 0f
         var animProgress = 0f
+        var liveMiddleAxis = -1
         var finishedQueueId: Long = -1L
         var queueRan = false
 
@@ -1349,7 +1710,23 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animAngleDeg = fullRotationAngle(anim.move) * animProgress
                 }
             } else {
+                val live = advanceHandTwistForFrame(nowNs)
                 renderState = targetState
+                if (live != null) {
+                    when (val target = live.target) {
+                        is TwistTarget.NxNLayer -> {
+                            animMove = CubeMove.of(target.face, target.layer, 1)
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        is TwistTarget.NxNMiddleSlice -> {
+                            liveMiddleAxis = target.axisIdx
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        else -> Unit
+                    }
+                }
             }
         }
 
@@ -1359,7 +1736,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         val halfExtent = maxIdx * 0.5f
 
         // Draw sealed dark core inside cube (shrunk slightly while a layer turns so corners never poke out)
-        if (animMove == null) {
+        if (animMove == null && liveMiddleAxis < 0) {
             drawMesh(
                 mesh = coreMesh,
                 model = cubeTransform,
@@ -1371,9 +1748,12 @@ class CubeRenderer : GLSurfaceView.Renderer {
             )
         } else {
             val coreScale = when {
+                liveMiddleAxis >= 0 && n >= 7 -> 0.42f
+                liveMiddleAxis >= 0 && n >= 5 -> 0.52f
+                liveMiddleAxis >= 0 -> 0.62f
                 n == 2 -> 0.52f
-                n >= 6 && animMove.layer != MoveLayer.OUTER -> 0.42f
-                n >= 4 && animMove.layer != MoveLayer.OUTER -> 0.52f
+                n >= 6 && animMove?.layer != MoveLayer.OUTER -> 0.42f
+                n >= 4 && animMove?.layer != MoveLayer.OUTER -> 0.52f
                 else -> 0.68f
             }
             Matrix.setIdentityM(tempMatrix, 0)
@@ -1394,18 +1774,28 @@ class CubeRenderer : GLSurfaceView.Renderer {
             Matrix.setIdentityM(layerRotMatrix, 0)
             val (ax, ay, az) = rotationAxis(animMove.face)
             Matrix.rotateM(layerRotMatrix, 0, animAngleDeg, ax, ay, az)
+        } else if (liveMiddleAxis >= 0) {
+            Matrix.setIdentityM(layerRotMatrix, 0)
+            val (ax, ay, az) = HandTwistEngine.axisVectorForIdx(liveMiddleAxis)
+            Matrix.rotateM(layerRotMatrix, 0, animAngleDeg, ax, ay, az)
         }
 
         // Two-pass batched draw for outer shell cubies:
         // Pass 1 binds cubieMesh once for all bodies; Pass 2 binds stickerMesh once for all stickers.
         val stickerOffset = 0.496f
         val uMask = unscannedFaceMask
+        val midIdx = n / 2
         for (ix in 0 until n) {
             for (iy in 0 until n) {
                 for (iz in 0 until n) {
                     if (ix in 1 until maxIdx && iy in 1 until maxIdx && iz in 1 until maxIdx) continue
 
-                    val inActiveLayer = animMove != null && isInLayer(ix, iy, iz, n, animMove)
+                    val inActiveLayer = (animMove != null && isInLayer(ix, iy, iz, n, animMove)) ||
+                        (liveMiddleAxis >= 0 && when (liveMiddleAxis) {
+                            0 -> ix == midIdx
+                            1 -> iy == midIdx
+                            else -> iz == midIdx
+                        })
                     Matrix.setIdentityM(cubieLocalMatrix, 0)
                     Matrix.translateM(
                         cubieLocalMatrix,
@@ -1441,7 +1831,12 @@ class CubeRenderer : GLSurfaceView.Renderer {
                 for (iz in 0 until n) {
                     if (ix in 1 until maxIdx && iy in 1 until maxIdx && iz in 1 until maxIdx) continue
 
-                    val inActiveLayer = animMove != null && isInLayer(ix, iy, iz, n, animMove)
+                    val inActiveLayer = (animMove != null && isInLayer(ix, iy, iz, n, animMove)) ||
+                        (liveMiddleAxis >= 0 && when (liveMiddleAxis) {
+                            0 -> ix == midIdx
+                            1 -> iy == midIdx
+                            else -> iz == midIdx
+                        })
                     Matrix.setIdentityM(cubieLocalMatrix, 0)
                     Matrix.translateM(
                         cubieLocalMatrix,
@@ -1504,6 +1899,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         var animShowArrow = true
         var animAngleDeg = 0f
         var animProgress = 0f
+        var liveMiddleAxis = -1
         var finishedQueueId = -1L
         var queueRan = false
 
@@ -1559,7 +1955,23 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animAngleDeg = fullRotationAngle(anim.move) * animProgress
                 }
             } else {
+                val live = advanceHandTwistForFrame(nowNs)
                 renderState = targetShapeModState
+                if (live != null) {
+                    when (val target = live.target) {
+                        is TwistTarget.ShapeModLayer -> {
+                            animMove = CubeMove.of(target.face, MoveLayer.OUTER, 1)
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        is TwistTarget.ShapeModMiddleSlice -> {
+                            liveMiddleAxis = target.axisIdx
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        else -> Unit
+                    }
+                }
             }
         }
 
@@ -1573,6 +1985,10 @@ class CubeRenderer : GLSurfaceView.Renderer {
         if (animMove != null) {
             Matrix.setIdentityM(layerRotMatrix, 0)
             val (ax, ay, az) = rotationAxis(animMove!!.face)
+            Matrix.rotateM(layerRotMatrix, 0, animAngleDeg, ax, ay, az)
+        } else if (liveMiddleAxis >= 0) {
+            Matrix.setIdentityM(layerRotMatrix, 0)
+            val (ax, ay, az) = HandTwistEngine.axisVectorForIdx(liveMiddleAxis)
             Matrix.rotateM(layerRotMatrix, 0, animAngleDeg, ax, ay, az)
         }
 
@@ -1592,7 +2008,13 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     val pid = renderState.pieceId[slot]
                     val piece = pieces[pid] ?: continue
                     val rotM = SuperCube3x3State.ROT_GL[renderState.rotIdx[slot]]
-                    if (animMove != null && isInLayer(ix, iy, iz, 3, animMove!!)) {
+                    val rotates = (animMove != null && isInLayer(ix, iy, iz, 3, animMove!!)) ||
+                        (liveMiddleAxis >= 0 && when (liveMiddleAxis) {
+                            0 -> ix == 1
+                            1 -> iy == 1
+                            else -> iz == 1
+                        })
+                    if (rotates) {
                         Matrix.multiplyMM(tempMatrix, 0, layerRotMatrix, 0, rotM, 0)
                         Matrix.multiplyMM(modelMatrix, 0, cubeTransform, 0, tempMatrix, 0)
                     } else {
@@ -1658,6 +2080,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             mainHandler.post { onMoveQueueFinished?.invoke(finishedQueueId) }
         }
 
+        var liveTwistSq1: LiveTwistRender? = null
         if (!queueRan) {
             val anim = activeSquare1Anim
             if (anim != null) {
@@ -1675,18 +2098,32 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animShowArrow = anim.showArrow
                 }
             } else {
+                liveTwistSq1 = advanceHandTwistForFrame(nowNs)
                 renderState = targetSquare1State
             }
         }
 
         val meshes = square1Meshes ?: Square1MeshBuilder.buildMeshes().also { square1Meshes = it }
         val sliceAxis = Square1MeshBuilder.SLICE_AXIS
-        val isSlicing = animMove === Square1Move.Slice
+        val liveSq1Target = liveTwistSq1?.target
+        val isSlicing = animMove === Square1Move.Slice || liveSq1Target is TwistTarget.Square1Slice
         val turnMove = animMove as? Square1Move.Turn
 
-        val uTwistDeg = if (turnMove != null) -turnMove.u * 30f * animProgress else 0f
-        val dTwistDeg = if (turnMove != null) turnMove.d * 30f * animProgress else 0f
-        val sliceAngleDeg = if (isSlicing) 180f * animProgress else 0f
+        val uTwistDeg = when {
+            turnMove != null -> -turnMove.u * 30f * animProgress
+            liveSq1Target is TwistTarget.Square1Turn && liveSq1Target.isTop -> liveTwistSq1!!.angleDeg
+            else -> 0f
+        }
+        val dTwistDeg = when {
+            turnMove != null -> turnMove.d * 30f * animProgress
+            liveSq1Target is TwistTarget.Square1Turn && !liveSq1Target.isTop -> liveTwistSq1!!.angleDeg
+            else -> 0f
+        }
+        val sliceAngleDeg = when {
+            animMove === Square1Move.Slice -> 180f * animProgress
+            liveSq1Target is TwistTarget.Square1Slice -> liveTwistSq1!!.angleDeg
+            else -> 0f
+        }
 
         Matrix.setIdentityM(sq1SliceRot, 0)
         if (isSlicing) {
@@ -1862,7 +2299,14 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animAngleDeg = (if (anim.move.clockwise) -72f else 72f) * animProgress
                 }
             } else {
+                val live = advanceHandTwistForFrame(nowNs)
+                val target = live?.target as? TwistTarget.MegaminxLayer
                 renderState = targetMegaminxState
+                if (live != null && target != null) {
+                    animMove = MegaminxMove.entries.first { it.face == target.face && it.clockwise }
+                    animShowArrow = false
+                    animAngleDeg = live.angleDeg
+                }
             }
         }
 
@@ -1968,6 +2412,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         var animShowArrow = true
         var animAngleDeg = 0f
         var animProgress = 0f
+        var liveBaseAxis: PyraminxAxis? = null
         var finishedQueueId = -1L
         var queueRan = false
 
@@ -2023,12 +2468,31 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animAngleDeg = (if (anim.move.clockwise) -120f else 120f) * animProgress
                 }
             } else {
+                val live = advanceHandTwistForFrame(nowNs)
                 renderState = targetPyraminxState
+                if (live != null) {
+                    when (val target = live.target) {
+                        is TwistTarget.PyraminxLayer -> {
+                            animMove = PyraminxMove.entries.first {
+                                it.axis == target.axis && it.tipOnly == target.tipOnly && it.clockwise
+                            }
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        is TwistTarget.PyraminxBaseLayer -> {
+                            liveBaseAxis = target.axis
+                            animShowArrow = false
+                            animAngleDeg = live.angleDeg
+                        }
+                        else -> Unit
+                    }
+                }
             }
         }
 
-        if (animMove != null) {
-            val (ax, ay, az) = PyraminxMeshBuilder.axisVector(animMove.axis)
+        val activePyraAxis = animMove?.axis ?: liveBaseAxis
+        if (activePyraAxis != null) {
+            val (ax, ay, az) = PyraminxMeshBuilder.axisVector(activePyraAxis)
             Matrix.setIdentityM(layerRotMatrix, 0)
             Matrix.rotateM(layerRotMatrix, 0, animAngleDeg, ax, ay, az)
         }
@@ -2036,9 +2500,10 @@ class CubeRenderer : GLSurfaceView.Renderer {
         val activePyraPieces = pyraminxPieces ?: PyraminxMeshBuilder.buildAllPieces().also { pyraminxPieces = it }
         val uMask = unscannedFaceMask
         for (piece in activePyraPieces) {
-            val rotates = animMove != null &&
+            val rotates = (animMove != null &&
                 animMove.axis in piece.axes &&
-                (!animMove.tipOnly || piece.isTip)
+                (!animMove.tipOnly || piece.isTip)) ||
+                (liveBaseAxis != null && liveBaseAxis !in piece.axes)
 
             val activeModel = if (rotates) {
                 Matrix.multiplyMM(modelMatrix, 0, cubeTransform, 0, layerRotMatrix, 0)
@@ -2341,6 +2806,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
         var animShowArrow = true
         var animAngleDeg = 0f
         var animProgress = 0f
+        var liveSkewbInverted = false
         var finishedQueueId = -1L
         var queueRan = false
 
@@ -2396,7 +2862,15 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     animAngleDeg = (if (anim.move.clockwise) -120f else 120f) * animProgress
                 }
             } else {
+                val live = advanceHandTwistForFrame(nowNs)
+                val target = live?.target as? TwistTarget.SkewbLayer
                 renderState = targetSkewbState
+                if (live != null && target != null) {
+                    animMove = SkewbMove.entries.first { it.axis == target.axis && it.clockwise }
+                    animShowArrow = false
+                    animAngleDeg = live.angleDeg
+                    liveSkewbInverted = target.invertedHalf
+                }
             }
         }
 
@@ -2412,7 +2886,8 @@ class CubeRenderer : GLSurfaceView.Renderer {
             val rotates = animMove != null && run {
                 val n = animMove.axis.normal
                 val c = piece.centroid
-                c[0] * n[0] + c[1] * n[1] + c[2] * n[2] > 0.01f
+                val dotVal = c[0] * n[0] + c[1] * n[1] + c[2] * n[2]
+                if (liveSkewbInverted) dotVal < -0.01f else dotVal > 0.01f
             }
             val activeModel = if (rotates) {
                 Matrix.multiplyMM(modelMatrix, 0, cubeTransform, 0, layerRotMatrix, 0)

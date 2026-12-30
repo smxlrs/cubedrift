@@ -26,6 +26,7 @@ import com.kubodrift.app.data.TimerStats
 import com.kubodrift.app.data.TimerStatsCalculator
 import com.kubodrift.app.data.TopFacePreference
 import com.kubodrift.app.data.WcaScrambleGenerator
+import com.kubodrift.app.gl.HandTwistCommit
 import com.kubodrift.app.gl.MegaminxMoveAnimationRequest
 import com.kubodrift.app.gl.MegaminxMoveQueueRequest
 import com.kubodrift.app.gl.MoveAnimationRequest
@@ -113,6 +114,7 @@ data class MainUiState(
     val isTimerActive: Boolean = false,
     val isDivingToScan: Boolean = false,
     val isModalOverlayOpen: Boolean = false,
+    val handTwistEnabled: Boolean = false,
     val cameraResetNonce: Long = 0L,
     val patternsPuzzleType: PuzzleType = PuzzleType.CUBE_3,
     val timerPuzzleType: PuzzleType = PuzzleType.CUBE_3,
@@ -565,6 +567,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     solutionMoves = emptyList(),
                     solutionStages = emptyList(),
                     pyraminxSolutionMoves = emptyList(),
+                    skewbSolutionMoves = emptyList(),
+                    megaminxSolutionMoves = emptyList(),
+                    megaminxSolutionStages = emptyList(),
+                    square1SolutionMoves = emptyList(),
+                    square1SolutionStages = emptyList(),
                     currentStepIndex = 0,
                     lastSolveElapsedMs = null,
                     isSolving = false,
@@ -572,6 +579,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeMoveQueue = null,
                     pyraminxActiveAnimation = null,
                     pyraminxActiveMoveQueue = null,
+                    skewbActiveAnimation = null,
+                    skewbActiveMoveQueue = null,
+                    megaminxActiveAnimation = null,
+                    megaminxActiveMoveQueue = null,
+                    square1ActiveAnimation = null,
+                    square1ActiveMoveQueue = null,
+                    shapeModActiveAnimation = null,
+                    shapeModActiveMoveQueue = null,
                     statusBanner = null,
                     errorBanner = null,
                     lowConfidenceIndices = emptySet(),
@@ -660,6 +675,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     megaminxActiveMoveQueue = null,
                     square1ActiveAnimation = null,
                     square1ActiveMoveQueue = null,
+                    shapeModActiveAnimation = null,
+                    shapeModActiveMoveQueue = null,
                     statusBanner = null,
                     errorBanner = null,
                     lowConfidenceIndices = emptySet(),
@@ -681,6 +698,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     megaminxSolutionStages = emptyList(),
                     skewbSolutionMoves = emptyList(),
                     pyraminxSolutionMoves = emptyList(),
+                    square1SolutionMoves = emptyList(),
+                    square1SolutionStages = emptyList(),
                     solutionMoves = emptyList(),
                     solutionStages = emptyList(),
                     isEraserSelected = false,
@@ -695,6 +714,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     skewbActiveMoveQueue = null,
                     megaminxActiveAnimation = null,
                     megaminxActiveMoveQueue = null,
+                    square1ActiveAnimation = null,
+                    square1ActiveMoveQueue = null,
+                    shapeModActiveAnimation = null,
+                    shapeModActiveMoveQueue = null,
                     statusBanner = null,
                     errorBanner = null,
                     lowConfidenceIndices = emptySet(),
@@ -717,6 +740,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     skewbEditClearedIndices = emptySet(),
                     skewbSolutionMoves = emptyList(),
                     pyraminxSolutionMoves = emptyList(),
+                    megaminxSolutionMoves = emptyList(),
+                    megaminxSolutionStages = emptyList(),
+                    square1SolutionMoves = emptyList(),
+                    square1SolutionStages = emptyList(),
                     solutionMoves = emptyList(),
                     solutionStages = emptyList(),
                     isEraserSelected = false,
@@ -729,6 +756,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pyraminxActiveMoveQueue = null,
                     skewbActiveAnimation = null,
                     skewbActiveMoveQueue = null,
+                    megaminxActiveAnimation = null,
+                    megaminxActiveMoveQueue = null,
+                    square1ActiveAnimation = null,
+                    square1ActiveMoveQueue = null,
+                    shapeModActiveAnimation = null,
+                    shapeModActiveMoveQueue = null,
                     statusBanner = null,
                     errorBanner = null,
                     lowConfidenceIndices = emptySet(),
@@ -750,6 +783,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     pyraminxEditState = PyraminxState.SOLVED,
                     pyraminxEditClearedIndices = emptySet(),
                     pyraminxSolutionMoves = emptyList(),
+                    skewbSolutionMoves = emptyList(),
+                    megaminxSolutionMoves = emptyList(),
+                    megaminxSolutionStages = emptyList(),
+                    square1SolutionMoves = emptyList(),
+                    square1SolutionStages = emptyList(),
                     solutionMoves = emptyList(),
                     solutionStages = emptyList(),
                     isEraserSelected = false,
@@ -760,6 +798,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeMoveQueue = null,
                     pyraminxActiveAnimation = null,
                     pyraminxActiveMoveQueue = null,
+                    skewbActiveAnimation = null,
+                    skewbActiveMoveQueue = null,
+                    megaminxActiveAnimation = null,
+                    megaminxActiveMoveQueue = null,
+                    square1ActiveAnimation = null,
+                    square1ActiveMoveQueue = null,
+                    shapeModActiveAnimation = null,
+                    shapeModActiveMoveQueue = null,
                     statusBanner = null,
                     errorBanner = null,
                     lowConfidenceIndices = emptySet(),
@@ -2869,6 +2915,143 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val allowed = if (isAuto) st.autoCaptureSoundEnabled else st.manualCaptureSoundEnabled
         if (allowed) {
             soundPlayer.playCaptureTick()
+        }
+    }
+
+    fun toggleHandTwist() {
+        _uiState.update { it.copy(handTwistEnabled = !it.handTwistEnabled) }
+    }
+
+    fun onHandTwistCommitted(commit: HandTwistCommit) {
+        val st = _uiState.value
+        if (st.soundEnabled && st.turnSoundEnabled) {
+            soundPlayer.playTurnClick()
+        }
+        when (commit) {
+            is HandTwistCommit.NxN -> {
+                val next = st.displayCubeState.applyMoves(commit.moves)
+                if (next.isSolved()) {
+                    nxnMovesFromSolved = mutableListOf()
+                } else {
+                    nxnMovesFromSolved?.addAll(commit.moves)
+                }
+                _uiState.update {
+                    it.copy(
+                        displayCubeState = next,
+                        initialCubeState = next,
+                        solutionMoves = emptyList(),
+                        solutionStages = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
+            is HandTwistCommit.ShapeMod -> {
+                val next = st.shapeModDisplayState.applyMoves(commit.moves)
+                if (next == SuperCube3x3State.SOLVED) {
+                    shapeModMovesFromSolved = mutableListOf()
+                } else {
+                    shapeModMovesFromSolved?.addAll(commit.moves)
+                }
+                _uiState.update {
+                    it.copy(
+                        shapeModDisplayState = next,
+                        shapeModInitialState = next,
+                        solutionMoves = emptyList(),
+                        solutionStages = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
+            is HandTwistCommit.Pyraminx -> {
+                val next = st.pyraminxDisplayState.applyMove(commit.move)
+                if (next.isSolved()) {
+                    pyraminxMovesFromSolved = mutableListOf()
+                } else {
+                    pyraminxMovesFromSolved?.add(commit.move)
+                }
+                _uiState.update {
+                    it.copy(
+                        pyraminxDisplayState = next,
+                        pyraminxInitialState = next,
+                        pyraminxSolutionMoves = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
+            is HandTwistCommit.Skewb -> {
+                val next = st.skewbDisplayState.applyMove(commit.move)
+                if (next.isSolved()) {
+                    skewbMovesFromSolved = mutableListOf()
+                } else {
+                    skewbMovesFromSolved?.add(commit.move)
+                }
+                _uiState.update {
+                    it.copy(
+                        skewbDisplayState = next,
+                        skewbInitialState = next,
+                        skewbSolutionMoves = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
+            is HandTwistCommit.Megaminx -> {
+                val next = st.megaminxDisplayState.applyMove(commit.move)
+                if (next.isSolved()) {
+                    megaminxMovesFromSolved = mutableListOf()
+                } else {
+                    megaminxMovesFromSolved?.add(commit.move)
+                }
+                _uiState.update {
+                    it.copy(
+                        megaminxDisplayState = next,
+                        megaminxInitialState = next,
+                        megaminxSolutionMoves = emptyList(),
+                        megaminxSolutionStages = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
+            is HandTwistCommit.Square1 -> {
+                val next = st.square1DisplayState.applyMove(commit.move)
+                if (next.isSolved()) {
+                    square1MovesFromSolved = mutableListOf()
+                } else {
+                    square1MovesFromSolved?.add(commit.move)
+                }
+                _uiState.update {
+                    it.copy(
+                        square1DisplayState = next,
+                        square1InitialState = next,
+                        square1SolutionMoves = emptyList(),
+                        square1SolutionStages = emptyList(),
+                        currentStepIndex = 0,
+                        lastSolveElapsedMs = null,
+                        statusBanner = null,
+                        errorBanner = null,
+                        returnScreenAfterSolve = null
+                    )
+                }
+            }
         }
     }
 

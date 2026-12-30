@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
@@ -67,6 +68,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shuffle
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.ViewInAr
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -125,6 +127,7 @@ import com.kubodrift.app.data.ScanTolerance
 import com.kubodrift.app.data.ThemeMode
 import com.kubodrift.app.data.TopFacePreference
 import com.kubodrift.app.gl.Cube3DView
+import com.kubodrift.app.gl.HandTwistCommit
 import com.kubodrift.app.gl.rememberCubeGlController
 import com.kubodrift.app.i18n.AppLanguage
 import com.kubodrift.app.i18n.LocalAppStrings
@@ -175,6 +178,8 @@ fun HomeSolveScreen(
     onSetTopFacePreference: (TopFacePreference) -> Unit = {},
     onDivingToScanChanged: (Boolean) -> Unit = {},
     onModalOverlayChanged: (Boolean) -> Unit = {},
+    onToggleHandTwist: () -> Unit = {},
+    onHandTwistCommitted: (HandTwistCommit) -> Unit = {},
     onAnimationFinished: (Long) -> Unit,
     onMoveQueueFinished: (Long) -> Unit = {}
 ) {
@@ -326,7 +331,7 @@ fun HomeSolveScreen(
                 .graphicsLayer { alpha = chromeAlpha }
                 .padding(
                     top = 8.dp,
-                    start = if (isTabletLandscape) 96.dp else 20.dp,
+                    start = if (isTabletLandscape) 96.dp else if (!uiState.hasSolution) 92.dp else 20.dp,
                     end = if (isTabletLandscape) 20.dp else 92.dp
                 )
         ) {
@@ -389,6 +394,62 @@ fun HomeSolveScreen(
                 fontSize = 11.sp,
                 color = CubeColors.TextSecondary
             )
+        }
+
+        // Hand-twist toggle pill: phone top-left mirroring 回正; tablet bottom-left aligned with 回正 & Dock
+        if (!uiState.hasSolution) {
+            val twistOn = uiState.handTwistEnabled
+            val twistBg by animateColorAsState(
+                targetValue = if (twistOn) CubeColors.PillSelectedBg else CubeColors.SurfaceGlass,
+                animationSpec = tween(180),
+                label = "HandTwistBg"
+            )
+            val twistBorder by animateColorAsState(
+                targetValue = if (twistOn) CubeColors.AccentCyan else CubeColors.BorderHairline,
+                animationSpec = tween(180),
+                label = "HandTwistBorder"
+            )
+            val twistTint by animateColorAsState(
+                targetValue = if (twistOn) CubeColors.AccentCyan else CubeColors.TextSecondary,
+                animationSpec = tween(180),
+                label = "HandTwistTint"
+            )
+            Row(
+                modifier = Modifier
+                    .align(if (isTabletLandscape) Alignment.BottomStart else Alignment.TopStart)
+                    .graphicsLayer { alpha = chromeAlpha }
+                    .padding(
+                        top = if (isTabletLandscape) 0.dp else 8.dp,
+                        start = 20.dp,
+                        bottom = if (isTabletLandscape) 10.dp else 0.dp
+                    )
+                    .height(36.dp)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(twistBg)
+                    .border(1.dp, twistBorder, RoundedCornerShape(18.dp))
+                    .clickable {
+                        if (uiState.uiHapticActive) {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        }
+                        onToggleHandTwist()
+                    }
+                    .padding(horizontal = 12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.TouchApp,
+                    contentDescription = strings.handTwist,
+                    tint = twistTint,
+                    modifier = Modifier.size(15.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text(
+                    text = strings.handTwist,
+                    fontSize = 11.sp,
+                    fontWeight = if (twistOn) FontWeight.SemiBold else FontWeight.Normal,
+                    color = twistTint
+                )
+            }
         }
 
         // Active move guidance pill near bottom of 3D stage (stays synced with animating forward move)
@@ -639,6 +700,14 @@ fun HomeSolveScreen(
             shapeModState = uiState.shapeModDisplayState,
             shapeModAnimationRequest = uiState.shapeModActiveAnimation,
             shapeModMoveQueueRequest = uiState.shapeModActiveMoveQueue,
+            handTwistEnabled = uiState.handTwistEnabled && !uiState.hasSolution && !isDivingToScan && !uiState.isSolving,
+            onHandTwistCommitted = { commit ->
+                if (uiState.uiHapticActive) {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                }
+                onHandTwistCommitted(commit)
+                glController.ackHandTwistCommit()
+            },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -2498,7 +2567,7 @@ private fun AboutDialog(
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = "v1.0.0",
+                        text = "v1.0.1",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = CubeColors.AccentCyan

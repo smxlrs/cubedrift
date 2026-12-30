@@ -218,6 +218,8 @@ class MainActivity : ComponentActivity() {
                                     onSetTopFacePreference = vm::setTopFacePreference,
                                     onDivingToScanChanged = vm::setDivingToScan,
                                     onModalOverlayChanged = vm::setModalOverlayOpen,
+                                    onToggleHandTwist = vm::toggleHandTwist,
+                                    onHandTwistCommitted = vm::onHandTwistCommitted,
                                     onAnimationFinished = vm::onAnimationFinished,
                                     onMoveQueueFinished = vm::onMoveQueueFinished
                                 )

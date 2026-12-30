@@ -42,6 +42,10 @@ class CubeGlController(val renderer: CubeRenderer) {
         renderer.resetCamera()
     }
 
+    fun ackHandTwistCommit() {
+        renderer.ackHandTwistCommit()
+    }
+
     fun startScanDive(
         targetFace: CubeFace = CubeFace.U,
         centerless: Boolean = false,
@@ -148,7 +152,9 @@ fun Cube3DView(
     isMastermorphix: Boolean = false,
     shapeModState: SuperCube3x3State = SuperCube3x3State.SOLVED,
     shapeModAnimationRequest: ShapeModMoveAnimationRequest? = null,
-    shapeModMoveQueueRequest: ShapeModMoveQueueRequest? = null
+    shapeModMoveQueueRequest: ShapeModMoveQueueRequest? = null,
+    handTwistEnabled: Boolean = false,
+    onHandTwistCommitted: (HandTwistCommit) -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -180,6 +186,7 @@ fun Cube3DView(
         modifier = modifier,
         update = { view ->
             view.setInteractive(interactive)
+            view.setHandTwistEnabled(handTwistEnabled)
             view.setActive(isActive)
             controller.renderer.setUnscannedFaceMask(unscannedFaceMask)
             controller.renderer.setLightMode(isLightMode)
@@ -198,6 +205,7 @@ fun Cube3DView(
             )
             controller.renderer.onAnimationFinished = onAnimationFinished
             controller.renderer.onMoveQueueFinished = onMoveQueueFinished
+            controller.renderer.onHandTwistCommitted = onHandTwistCommitted
             when {
                 isMirrorCube || isMastermorphix -> when {
                     shapeModMoveQueueRequest != null -> controller.renderer.submitShapeModMoveQueue(shapeModMoveQueueRequest)
@@ -269,6 +277,8 @@ private class CubeTextureView(
     private var lastY = 0f
     private var isTwoFingerTwist = false
     private var lastTwistAngleRad = 0f
+    private var handTwistEnabled = false
+    private var handTwistCapturing = false
     private var lifecycleActive = true
     private var desiredActive = true
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -303,7 +313,7 @@ private class CubeTextureView(
                 velocityX: Float,
                 velocityY: Float
             ): Boolean {
-                if (!interactive) return false
+                if (!interactive || handTwistCapturing || cubeRenderer.isHandTwistActive()) return false
                 val s = degPerPx() * 0.22f
                 cubeRenderer.fling(velocityX * s, velocityY * s)
                 return true
@@ -319,6 +329,16 @@ private class CubeTextureView(
 
     fun setInteractive(enabled: Boolean) {
         interactive = enabled
+    }
+
+    fun setHandTwistEnabled(enabled: Boolean) {
+        if (handTwistEnabled != enabled) {
+            handTwistEnabled = enabled
+            if (!enabled && handTwistCapturing) {
+                cubeRenderer.endHandTwist(cancelled = true)
+                handTwistCapturing = false
+            }
+        }
     }
 
     fun setActive(active: Boolean) {
@@ -404,10 +424,16 @@ private class CubeTextureView(
                 isTwoFingerTwist = false
                 lastX = event.x
                 lastY = event.y
+                handTwistCapturing = handTwistEnabled &&
+                    cubeRenderer.beginHandTwist(event.x, event.y, resources.displayMetrics.density)
                 parent?.requestDisallowInterceptTouchEvent(true)
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
                 if (event.pointerCount == 2) {
+                    if (handTwistCapturing) {
+                        cubeRenderer.endHandTwist(cancelled = true)
+                        handTwistCapturing = false
+                    }
                     cubeRenderer.stopFling()
                     isTwoFingerTwist = true
                     lastTwistAngleRad = atan2(
@@ -430,12 +456,25 @@ private class CubeTextureView(
                     // Negate so CW twist on screen rolls the cube CW around screen +Z
                     cubeRenderer.rollBy(-deltaDeg)
                 } else if (!isTwoFingerTwist) {
-                    val dx = event.x - lastX
-                    val dy = event.y - lastY
-                    lastX = event.x
-                    lastY = event.y
-                    val s = degPerPx()
-                    cubeRenderer.rotateBy(dx * s, dy * s)
+                    if (handTwistCapturing) {
+                        val status = cubeRenderer.updateHandTwist(event.x, event.y, resources.displayMetrics.density)
+                        if (status == 0) {
+                            handTwistCapturing = false
+                            val dx = event.x - lastX
+                            val dy = event.y - lastY
+                            lastX = event.x
+                            lastY = event.y
+                            val s = degPerPx()
+                            cubeRenderer.rotateBy(dx * s, dy * s)
+                        }
+                    } else {
+                        val dx = event.x - lastX
+                        val dy = event.y - lastY
+                        lastX = event.x
+                        lastY = event.y
+                        val s = degPerPx()
+                        cubeRenderer.rotateBy(dx * s, dy * s)
+                    }
                 }
             }
             MotionEvent.ACTION_POINTER_UP -> {
@@ -447,6 +486,10 @@ private class CubeTextureView(
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (handTwistCapturing) {
+                    cubeRenderer.endHandTwist(cancelled = event.actionMasked == MotionEvent.ACTION_CANCEL)
+                    handTwistCapturing = false
+                }
                 isTwoFingerTwist = false
                 parent?.requestDisallowInterceptTouchEvent(false)
             }
