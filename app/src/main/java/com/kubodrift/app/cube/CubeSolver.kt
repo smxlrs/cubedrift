@@ -1,5 +1,6 @@
 package com.kubodrift.app.cube
 
+import com.kubodrift.app.data.MoveMetric
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -38,10 +39,13 @@ object CubeSolver {
         }
     }
 
-    suspend fun solve(state: CubeState): SolveResult = withContext(Dispatchers.Default) {
-        when (state.size) {
+    suspend fun solve(
+        state: CubeState,
+        moveMetric: MoveMetric = MoveMetric.HTM
+    ): SolveResult = withContext(Dispatchers.Default) {
+        val rawResult = when (state.size) {
             2 -> PocketCubeSolver.solve(state)
-            3 -> solve3x3(state)
+            3 -> solve3x3(state, moveMetric)
             4 -> {
                 if (!warmedUp) {
                     StandardCubeSolver.warmup()
@@ -65,9 +69,19 @@ object CubeSolver {
             }
             else -> SolveResult.Error(-1, "暂不支持 ${state.size} 阶魔方")
         }
+        if (state.size != 3 && rawResult is SolveResult.Success) {
+            val (formattedMoves, formattedStages) = CubeMove.formatForMetric(
+                rawResult.moves,
+                rawResult.stages,
+                moveMetric
+            )
+            rawResult.copy(moves = formattedMoves, stages = formattedStages)
+        } else {
+            rawResult
+        }
     }
 
-    private fun solve3x3(state: CubeState): SolveResult {
+    private fun solve3x3(state: CubeState, moveMetric: MoveMetric): SolveResult {
         val t0 = System.nanoTime()
 
         // Fast pre-check: distinct centers
@@ -99,7 +113,7 @@ object CubeSolver {
             warmedUp = true
         }
 
-        val result = StandardCubeSolver.solve(state)
+        val result = StandardCubeSolver.solve(state, optimizeQtm = (moveMetric == MoveMetric.QTM))
         val elapsedMs = (System.nanoTime() - t0) / 1_000_000L
 
         return when (result) {
@@ -109,7 +123,7 @@ object CubeSolver {
                 message = translateError(result.code)
             )
             is StandardCubeSolver.RawResult.Success -> {
-                val moves = result.moves.flatMap { it.expandToQuarterTurns() }
+                val (moves, _) = CubeMove.formatForMetric(result.moves, emptyList(), moveMetric)
                 if (moves.isEmpty()) SolveResult.AlreadySolved
                 else SolveResult.Success(moves = moves, elapsedMs = elapsedMs)
             }

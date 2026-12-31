@@ -43,6 +43,15 @@ enum class TopFacePreference(val code: Int) {
     }
 }
 
+enum class MoveMetric(val code: Int) {
+    HTM(0),
+    QTM(1);
+
+    companion object {
+        fun fromCode(code: Int): MoveMetric = entries.firstOrNull { it.code == code } ?: HTM
+    }
+}
+
 class AppPreferences(context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
@@ -74,21 +83,7 @@ class AppPreferences(context: Context) {
         prefs.edit().putInt(KEY_LEARN_PUZZLE_TYPE, type.id).apply()
     }
 
-    /** 0 = remember last used puzzle; otherwise a specific PuzzleType.id. */
-    fun loadDefaultPuzzleMode(): Int {
-        val raw = prefs.getInt(KEY_DEFAULT_CUBE_SIZE_MODE, DEFAULT_MODE_REMEMBER)
-        return if (PuzzleType.entries.any { it.id == raw }) raw else DEFAULT_MODE_REMEMBER
-    }
-
-    fun saveDefaultPuzzleMode(mode: Int) {
-        val valid = if (PuzzleType.entries.any { it.id == mode }) mode else DEFAULT_MODE_REMEMBER
-        prefs.edit().putInt(KEY_DEFAULT_CUBE_SIZE_MODE, valid).apply()
-    }
-
-    fun resolveStartupPuzzleType(): PuzzleType {
-        val mode = loadDefaultPuzzleMode()
-        return if (mode != DEFAULT_MODE_REMEMBER) PuzzleType.fromId(mode) else loadPuzzleType()
-    }
+    fun resolveStartupPuzzleType(): PuzzleType = loadPuzzleType()
 
     fun loadPlaybackSpeed(): Float = prefs.getFloat(KEY_PLAYBACK_SPEED, 1.0f)
 
@@ -174,8 +169,13 @@ class AppPreferences(context: Context) {
         prefs.edit().putInt(KEY_TOP_FACE_PREFERENCE, preference.code).apply()
     }
 
+    fun loadMoveMetric(): MoveMetric =
+        MoveMetric.fromCode(prefs.getInt(KEY_MOVE_METRIC, MoveMetric.HTM.code))
+    fun saveMoveMetric(metric: MoveMetric) {
+        prefs.edit().putInt(KEY_MOVE_METRIC, metric.code).apply()
+    }
+
     companion object {
-        const val DEFAULT_MODE_REMEMBER = 0
         const val DEFAULT_STEP_PAUSE_MS = 1000L
 
         private const val PREFS_NAME = "kubodrift_prefs"
@@ -183,7 +183,6 @@ class AppPreferences(context: Context) {
         private const val KEY_PATTERNS_PUZZLE_TYPE = "patterns_puzzle_type"
         private const val KEY_TIMER_PUZZLE_TYPE = "timer_puzzle_type"
         private const val KEY_LEARN_PUZZLE_TYPE = "learn_puzzle_type"
-        private const val KEY_DEFAULT_CUBE_SIZE_MODE = "default_cube_size_mode"
         private const val KEY_PLAYBACK_SPEED = "playback_speed"
         private const val KEY_STEP_PAUSE_MS = "step_pause_ms"
         private const val KEY_THEME_MODE = "theme_mode"
@@ -199,5 +198,6 @@ class AppPreferences(context: Context) {
         private const val KEY_SCAN_COLOR_PROFILE = "scan_color_profile"
         private const val KEY_SCAN_TOLERANCE = "scan_tolerance"
         private const val KEY_TOP_FACE_PREFERENCE = "top_face_preference"
+        private const val KEY_MOVE_METRIC = "move_metric"
     }
 }

@@ -1,5 +1,7 @@
 package com.kubodrift.app.cube
 
+import com.kubodrift.app.data.MoveMetric
+
 enum class MoveLayer {
     OUTER,
     WIDE,
@@ -188,6 +190,81 @@ enum class CubeMove(
                 .split(Regex("\\s+"))
                 .filter { it.isNotEmpty() && !it.startsWith("(") && it != "." }
                 .mapNotNull { fromNotation(it) }
+        }
+
+        /** Merges adjacent moves on the same (face, layer) modulo 4 so 180° turns count as 1 HTM move. */
+        fun compressToHtm(moves: List<CubeMove>): List<CubeMove> {
+            if (moves.isEmpty()) return emptyList()
+            val out = ArrayList<CubeMove>(moves.size)
+            for (m in moves) {
+                val add = when (m.quarterTurns) {
+                    1 -> 1
+                    2 -> 2
+                    -1 -> 3
+                    else -> 0
+                }
+                if (add == 0) continue
+                if (out.isNotEmpty()) {
+                    val last = out[out.lastIndex]
+                    if (last.face == m.face && last.layer == m.layer) {
+                        val lastAdd = when (last.quarterTurns) {
+                            1 -> 1
+                            2 -> 2
+                            -1 -> 3
+                            else -> 0
+                        }
+                        val sum = (lastAdd + add) % 4
+                        if (sum == 0) {
+                            out.removeAt(out.lastIndex)
+                        } else {
+                            val qt = if (sum == 3) -1 else sum
+                            out[out.lastIndex] = of(last.face, last.layer, qt)
+                        }
+                        continue
+                    }
+                }
+                out.add(m)
+            }
+            return out
+        }
+
+        /**
+         * Formats moves (and optional stage ranges) according to [metric]:
+         * - [MoveMetric.HTM]: merges consecutive same-layer turns so 180° counts as 1 move.
+         * - [MoveMetric.QTM]: expands 180° turns into two 90° clockwise quarter-turns.
+         */
+        fun formatForMetric(
+            moves: List<CubeMove>,
+            stages: List<SolutionStage> = emptyList(),
+            metric: MoveMetric
+        ): Pair<List<CubeMove>, List<SolutionStage>> {
+            fun transform(seg: List<CubeMove>): List<CubeMove> = when (metric) {
+                MoveMetric.HTM -> compressToHtm(seg)
+                MoveMetric.QTM -> seg.flatMap { it.expandToQuarterTurns() }
+            }
+            if (stages.isEmpty()) return transform(moves) to emptyList()
+
+            val outMoves = ArrayList<CubeMove>(moves.size)
+            val outStages = ArrayList<SolutionStage>(stages.size)
+            var cursor = 0
+            for (s in stages) {
+                val safeStart = s.startStepIndex.coerceIn(cursor, moves.size)
+                val safeEnd = s.endStepIndexExclusive.coerceIn(safeStart, moves.size)
+                if (safeStart > cursor) {
+                    outMoves.addAll(transform(moves.subList(cursor, safeStart)))
+                }
+                val startIdx = outMoves.size
+                val seg = transform(moves.subList(safeStart, safeEnd))
+                if (seg.isNotEmpty()) {
+                    outMoves.addAll(seg)
+                    outStages.add(s.copy(startStepIndex = startIdx, endStepIndexExclusive = outMoves.size))
+                }
+                cursor = safeEnd
+            }
+            if (cursor < moves.size) {
+                outMoves.addAll(transform(moves.subList(cursor, moves.size)))
+            }
+            return outMoves to outStages
         }
     }
 }

@@ -1,5 +1,9 @@
 package com.kubodrift.app.cube
 
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+
 /**
  * Original pure-Kotlin Two-Phase IDA* solver for the 3x3x3 Rubik's Cube.
  *
@@ -228,13 +232,23 @@ object StandardCubeSolver {
         return q
     }
 
-    fun solve(state: CubeState): RawResult {
+    private val solverPool: ExecutorService by lazy {
+        val threads = minOf(6, Runtime.getRuntime().availableProcessors().coerceAtLeast(2))
+        Executors.newFixedThreadPool(threads) { r ->
+            Thread(r, "KuboDrift-3x3-Solver").apply { isDaemon = true }
+        }
+    }
+
+    fun solve(state: CubeState, optimizeQtm: Boolean = false): RawResult {
         if (state.size != 3) return RawResult.Error(-1)
         return solveFacelets(
             facelets = state.toFaceletString(),
-            targetHtm = 19,
-            goodBudgetMs = 280L,
-            fallbackBudgetMs = 700L
+            targetHtm = 18,
+            goodBudgetMs = 360L,
+            fallbackBudgetMs = 750L,
+            optimizeQtm = optimizeQtm,
+            targetQtm = 21,
+            parallel = true
         )
     }
 
@@ -242,7 +256,10 @@ object StandardCubeSolver {
         facelets: String,
         targetHtm: Int = 20,
         goodBudgetMs: Long = 60L,
-        fallbackBudgetMs: Long = 160L
+        fallbackBudgetMs: Long = 160L,
+        optimizeQtm: Boolean = false,
+        targetQtm: Int = 21,
+        parallel: Boolean = true
     ): RawResult {
         val parsed = parseFacelets(facelets)
         if (parsed is ParseOutcome.Invalid) return RawResult.Error(parsed.code)
@@ -279,15 +296,34 @@ object StandardCubeSolver {
             targetHtm = targetHtm,
             startTimeNs = startTimeNs,
             goodBudgetNs = goodBudgetNs,
-            fallbackBudgetNs = fallbackBudgetNs
+            fallbackBudgetNs = fallbackBudgetNs,
+            optimizeQtm = optimizeQtm,
+            targetQtm = targetQtm
         )
 
-        // Round-robin iterative deepening on Phase-1 depth across all 6 views simultaneously
-        for (d1 in 0..12) {
-            if (shared.shouldStop(checkD1 = d1)) break
+        if (parallel && views.size > 1) {
+            val futures = ArrayList<Future<*>>(views.size)
             for (v in views) {
+                futures.add(
+                    solverPool.submit {
+                        for (d1 in 0..12) {
+                            if (shared.shouldStop(checkD1 = d1)) break
+                            v.searchAtD1(d1, shared)
+                        }
+                    }
+                )
+            }
+            for (f in futures) {
+                f.get()
+            }
+        } else {
+            // Round-robin iterative deepening on Phase-1 depth across all 6 views simultaneously
+            for (d1 in 0..12) {
                 if (shared.shouldStop(checkD1 = d1)) break
-                v.searchAtD1(d1, shared)
+                for (v in views) {
+                    if (shared.shouldStop(checkD1 = d1)) break
+                    v.searchAtD1(d1, shared)
+                }
             }
         }
 
@@ -896,18 +932,30 @@ object StandardCubeSolver {
         val goodBudgetNs: Long,
         val fallbackBudgetNs: Long,
         val collectMode: Boolean = false,
-        val maxCandidates: Int = 1
+        val maxCandidates: Int = 1,
+        val optimizeQtm: Boolean = false,
+        val targetQtm: Int = 21
     ) {
-        var bestHtm: Int = 28
-        var bestQtm: Int = Int.MAX_VALUE
-        var bestMoves: IntArray? = null
+        @Volatile var bestHtm: Int = 28
+        @Volatile var bestQtm: Int = Int.MAX_VALUE
+        @Volatile var bestMoves: IntArray? = null
         val collected = LinkedHashMap<String, Pair<Int, List<CubeMove>>>()
-        var timedOut: Boolean = false
-        var stopSearch: Boolean = false
-        private var nodes: Int = 0
+        @Volatile var timedOut: Boolean = false
+        @Volatile var stopSearch: Boolean = false
 
-        fun checkTime(): Boolean {
-            if ((++nodes and 0xFFF) == 0) {
+        private fun isGoodEnough(elapsed: Long): Boolean = if (optimizeQtm) {
+            bestQtm <= targetQtm ||
+                (bestQtm <= targetQtm + 2 && elapsed >= goodBudgetNs) ||
+                elapsed >= fallbackBudgetNs
+        } else {
+            bestHtm <= targetHtm ||
+                (bestHtm <= targetHtm + 1 && elapsed >= goodBudgetNs) ||
+                elapsed >= fallbackBudgetNs
+        }
+
+        fun checkTime(localNodes: Int): Boolean {
+            if (stopSearch) return true
+            if ((localNodes and 0xFFF) == 0) {
                 val elapsed = System.nanoTime() - startTimeNs
                 if (elapsed >= HARD_TIMEOUT_NS) {
                     timedOut = true
@@ -920,10 +968,7 @@ object StandardCubeSolver {
                             stopSearch = true
                             return true
                         }
-                    } else if (bestHtm <= targetHtm ||
-                        (bestHtm <= targetHtm + 1 && elapsed >= goodBudgetNs) ||
-                        elapsed >= fallbackBudgetNs
-                    ) {
+                    } else if (isGoodEnough(elapsed)) {
                         stopSearch = true
                         return true
                     }
@@ -934,8 +979,8 @@ object StandardCubeSolver {
 
         fun shouldStop(checkD1: Int): Boolean {
             if (stopSearch || timedOut) return true
-            if (!collectMode && bestMoves != null && checkD1 >= bestHtm) return true
-            if (collectMode && bestMoves != null && checkD1 >= bestQtm) return true
+            if (!collectMode && !optimizeQtm && bestMoves != null && checkD1 >= bestHtm) return true
+            if ((collectMode || optimizeQtm) && bestMoves != null && checkD1 >= bestQtm) return true
             val elapsed = System.nanoTime() - startTimeNs
             if (bestMoves != null) {
                 if (collectMode) {
@@ -943,10 +988,7 @@ object StandardCubeSolver {
                         stopSearch = true
                         return true
                     }
-                } else if (bestHtm <= targetHtm ||
-                    (bestHtm <= targetHtm + 1 && elapsed >= goodBudgetNs) ||
-                    elapsed >= fallbackBudgetNs
-                ) {
+                } else if (isGoodEnough(elapsed)) {
                     stopSearch = true
                     return true
                 }
@@ -969,7 +1011,7 @@ object StandardCubeSolver {
             return mapped
         }
 
-        fun consider(rawMoves: IntArray, rot: Int, inverted: Boolean) {
+        fun consider(rawMoves: IntArray, rot: Int, inverted: Boolean) = synchronized(this) {
             val htm = rawMoves.size
             val qtm = qtmOfMoves(rawMoves)
             if (collectMode) {
@@ -1011,19 +1053,21 @@ object StandardCubeSolver {
                 if (elapsed >= fallbackBudgetNs) {
                     stopSearch = true
                 }
-                return
+                return@synchronized
             }
 
-            if (htm < bestHtm || (htm == bestHtm && qtm < bestQtm)) {
+            val isBetter = if (optimizeQtm) {
+                qtm < bestQtm || (qtm == bestQtm && htm < bestHtm)
+            } else {
+                htm < bestHtm || (htm == bestHtm && qtm < bestQtm)
+            }
+            if (isBetter) {
                 val mapped = mapRawMoves(rawMoves, rot, inverted)
                 bestHtm = htm
                 bestQtm = qtm
                 bestMoves = mapped
                 val elapsed = System.nanoTime() - startTimeNs
-                if (bestHtm <= targetHtm ||
-                    (bestHtm <= targetHtm + 1 && elapsed >= goodBudgetNs) ||
-                    elapsed >= fallbackBudgetNs
-                ) {
+                if (isGoodEnough(elapsed)) {
                     stopSearch = true
                 }
             }
@@ -1046,11 +1090,13 @@ object StandardCubeSolver {
         private val tmpEpB = IntArray(12)
 
         private var activeShared: SharedBest? = null
+        private var localNodes: Int = 0
 
         fun searchAtD1(d1: Int, shared: SharedBest) {
-            if (!shared.collectMode && d1 >= shared.bestHtm) return
-            if (shared.collectMode && shared.bestMoves != null && d1 >= shared.bestQtm) return
+            if (!shared.collectMode && !shared.optimizeQtm && d1 >= shared.bestHtm) return
+            if ((shared.collectMode || shared.optimizeQtm) && shared.bestMoves != null && d1 >= shared.bestQtm) return
             activeShared = shared
+            localNodes = 0
             searchP1(startTwist, startFlip, startSliceSorted, d1, -1, 0)
         }
 
@@ -1063,7 +1109,7 @@ object StandardCubeSolver {
             depth: Int
         ): Boolean {
             val shared = activeShared!!
-            if (shared.checkTime()) return true
+            if (shared.checkTime(++localNodes)) return true
 
             val combo = sliceSorted / N_SLICE_PERM
             val h1 = maxOf(
@@ -1081,15 +1127,21 @@ object StandardCubeSolver {
                     cpSpPrun[cp * N_SLICE_PERM + sp].toInt(),
                     udEpSpPrun[udEp * N_SLICE_PERM + sp].toInt()
                 )
-                val maxD2 = if (shared.collectMode) {
-                    minOf(22, shared.bestHtm + 2) - depth
-                } else {
-                    shared.bestHtm - 1 - depth
+                val p1Qtm = if (shared.optimizeQtm) {
+                    var q = 0
+                    for (i in 0 until depth) q += if (p1Moves[i] % 3 == 1) 2 else 1
+                    q
+                } else 0
+                val maxD2 = when {
+                    shared.collectMode -> minOf(22, shared.bestHtm + 2) - depth
+                    shared.optimizeQtm -> minOf(22, shared.bestQtm - 1 - p1Qtm)
+                    else -> shared.bestHtm - 1 - depth
                 }
                 if (h2 <= maxD2) {
                     val initPrevFace = if (depth > 0) p1Moves[depth - 1] / 3 else -1
                     for (d2 in h2..maxD2) {
-                        if (!shared.collectMode && depth + d2 >= shared.bestHtm) break
+                        if (!shared.collectMode && !shared.optimizeQtm && depth + d2 >= shared.bestHtm) break
+                        if (shared.optimizeQtm && p1Qtm + d2 >= shared.bestQtm) break
                         if (shared.collectMode && depth + d2 > minOf(22, shared.bestHtm + 2)) break
                         if (searchP2(cp, udEp, sp, d2, initPrevFace, 0)) {
                             if (shared.stopSearch || shared.timedOut) return true
@@ -1100,6 +1152,9 @@ object StandardCubeSolver {
                             shared.consider(sol, rot, inverted)
                             if (shared.collectMode) {
                                 // Move on to other Phase-1 leaves once the shortest Phase-2 completion for this leaf is recorded
+                                break
+                            }
+                            if (shared.optimizeQtm && p1Qtm + d2 >= shared.bestQtm) {
                                 break
                             }
                             return shared.stopSearch
@@ -1115,8 +1170,8 @@ object StandardCubeSolver {
             val sBase = sliceSorted * 18
             val nextRem = rem - 1
             val nextDepth = depth + 1
-            // In QTM-collect mode, explore 90° quarter turns (pow 0, 2) before 180° half turns (pow 1)
-            val order = if (shared.collectMode) QTM_FIRST_MOVES else HTM_ORDER_MOVES
+            // In QTM mode, explore 90° quarter turns (pow 0, 2) before 180° half turns (pow 1)
+            val order = if (shared.collectMode || shared.optimizeQtm) QTM_FIRST_MOVES else HTM_ORDER_MOVES
             for (mi in 0 until 18) {
                 val m = order[mi]
                 val face = m / 3
@@ -1146,7 +1201,7 @@ object StandardCubeSolver {
             depth: Int
         ): Boolean {
             val shared = activeShared!!
-            if (shared.checkTime()) return true
+            if (shared.checkTime(++localNodes)) return true
 
             val h2 = maxOf(
                 cpSpPrun[cp * N_SLICE_PERM + sp].toInt(),

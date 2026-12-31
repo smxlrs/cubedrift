@@ -63,15 +63,14 @@ import com.kubodrift.app.cube.CubePatterns
 import com.kubodrift.app.cube.CubeState
 import com.kubodrift.app.cube.PuzzlePattern
 import com.kubodrift.app.cube.PuzzleType
+import com.kubodrift.app.data.MoveMetric
 import com.kubodrift.app.i18n.LocalAppStrings
 import com.kubodrift.app.i18n.featureStringsFor
 import com.kubodrift.app.megaminx.MegaminxFace
 import com.kubodrift.app.megaminx.MegaminxState
 import com.kubodrift.app.pyraminx.PyraminxFace
 import com.kubodrift.app.pyraminx.PyraminxState
-import com.kubodrift.app.shapemod.SuperCube3x3State
 import com.kubodrift.app.skewb.SkewbState
-import com.kubodrift.app.square1.Square1State
 import com.kubodrift.app.ui.components.Mastermorphix3DPreview
 import com.kubodrift.app.ui.components.MirrorCube3DPreview
 import com.kubodrift.app.ui.components.PuzzlePickerButton
@@ -83,13 +82,13 @@ import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
-import kotlin.math.sqrt
 
 @Composable
 fun PatternsScreen(
     hapticEnabled: Boolean,
     selectedPuzzle: PuzzleType = PuzzleType.CUBE_3,
     topFaceYellow: Boolean = false,
+    moveMetric: MoveMetric = MoveMetric.HTM,
     onSelectPuzzle: (PuzzleType) -> Unit = {},
     highlightPatternId: String? = null,
     highlightPatternPuzzle: PuzzleType? = null,
@@ -180,10 +179,18 @@ fun PatternsScreen(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 items(patterns, key = { it.id }) { pattern ->
+                    val displayMoveCount = if (
+                        (pattern.puzzleType.isNxN || pattern.puzzleType.isShapeMod3x3) &&
+                        moveMetric == MoveMetric.QTM
+                    ) {
+                        pattern.quarterMoves.size
+                    } else {
+                        pattern.moveCount
+                    }
                     PatternCard(
                         pattern = pattern,
                         title = fs.patternName(pattern.id),
-                        movesLabel = fs.patternMovesCount(pattern.moveCount),
+                        movesLabel = fs.patternMovesCount(displayMoveCount),
                         buildLabel = fs.patternBuild,
                         previewLabel = fs.patternPreview,
                         topFaceYellow = topFaceYellow,

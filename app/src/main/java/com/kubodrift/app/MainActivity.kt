@@ -218,7 +218,7 @@ class MainActivity : ComponentActivity() {
                                     onSetUiHapticEnabled = vm::setUiHapticEnabled,
                                     onSetManualCaptureHapticEnabled = vm::setManualCaptureHapticEnabled,
                                     onSetAutoCaptureHapticEnabled = vm::setAutoCaptureHapticEnabled,
-                                    onSetDefaultCubeSizeMode = vm::setDefaultCubeSizeMode,
+                                    onSetMoveMetric = vm::setMoveMetric,
                                     onSetScanColorProfile = vm::setScanColorProfile,
                                     onSetScanTolerance = vm::setScanTolerance,
                                     onSetTopFacePreference = vm::setTopFacePreference,
@@ -232,7 +232,9 @@ class MainActivity : ComponentActivity() {
                                 AppScreen.PATTERNS -> PatternsScreen(
                                     hapticEnabled = uiState.uiHapticActive,
                                     selectedPuzzle = uiState.patternsPuzzleType,
-                                    topFaceYellow = uiState.topFacePreference == TopFacePreference.YELLOW_TOP,
+                                    topFaceYellow = uiState.topFacePreference == TopFacePreference.YELLOW_TOP &&
+                                        uiState.patternsPuzzleType.supportsTopFacePreference,
+                                    moveMetric = uiState.moveMetric,
                                     onSelectPuzzle = vm::selectPatternsPuzzle,
                                     highlightPatternId = uiState.highlightPatternId,
                                     highlightPatternPuzzle = uiState.highlightPatternPuzzle,

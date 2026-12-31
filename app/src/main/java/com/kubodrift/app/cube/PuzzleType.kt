@@ -23,6 +23,10 @@ enum class PuzzleType(val id: Int) {
     val supportsCameraScan: Boolean get() = this !in setOf(SQUARE_1, MIRROR_CUBE, MASTERMORPHIX)
     val isShapeMod3x3: Boolean get() = this == MIRROR_CUBE || this == MASTERMORPHIX
 
+    /** Puzzles whose canonical orientation has White U / Yellow D opposite faces. */
+    val supportsTopFacePreference: Boolean
+        get() = isNxN || this == SKEWB || this == SQUARE_1
+
     companion object {
         fun fromId(id: Int): PuzzleType = entries.firstOrNull { it.id == id } ?: CUBE_3
         fun fromCubeSize(size: Int): PuzzleType = fromId(size)

@@ -16,6 +16,7 @@ import com.kubodrift.app.cube.PuzzleType
 import com.kubodrift.app.cube.SolutionStage
 import com.kubodrift.app.cube.SolveResult
 import com.kubodrift.app.data.AppPreferences
+import com.kubodrift.app.data.MoveMetric
 import com.kubodrift.app.data.ScanColorProfile
 import com.kubodrift.app.data.ScanTolerance
 import com.kubodrift.app.data.SolveRecord
@@ -85,7 +86,6 @@ data class MainUiState(
     val currentScreen: AppScreen = AppScreen.SOLVE,
     val puzzleType: PuzzleType = PuzzleType.CUBE_3,
     val cubeSize: Int = 3,
-    val defaultCubeSizeMode: Int = AppPreferences.DEFAULT_MODE_REMEMBER,
 
     // Solve screen state
     val initialCubeState: CubeState = CubeState.SOLVED,
@@ -111,6 +111,7 @@ data class MainUiState(
     val scanColorProfile: ScanColorProfile = ScanColorProfile.STANDARD,
     val scanTolerance: ScanTolerance = ScanTolerance.BALANCED,
     val topFacePreference: TopFacePreference = TopFacePreference.WHITE_TOP,
+    val moveMetric: MoveMetric = MoveMetric.HTM,
     val isTimerActive: Boolean = false,
     val isDivingToScan: Boolean = false,
     val isModalOverlayOpen: Boolean = false,
@@ -262,7 +263,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val timerRepo = TimerRepository(application)
     private val soundPlayer = CubeSoundPlayer()
 
-    private val initialDefaultMode = prefs.loadDefaultPuzzleMode()
     private val initialPuzzleType = prefs.resolveStartupPuzzleType()
     private val initialCubeSize = initialPuzzleType.cubeSize
     private val initialSpeed = prefs.loadPlaybackSpeed().let {
@@ -281,7 +281,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             puzzleType = initialPuzzleType,
             cubeSize = initialCubeSize,
-            defaultCubeSizeMode = initialDefaultMode,
             initialCubeState = initialSolved,
             displayCubeState = initialSolved,
             editCubeState = initialSolved,
@@ -300,6 +299,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             scanColorProfile = prefs.loadScanColorProfile(),
             scanTolerance = prefs.loadScanTolerance(),
             topFacePreference = prefs.loadTopFacePreference(),
+            moveMetric = prefs.loadMoveMetric(),
             patternsPuzzleType = initialPatternsPuzzleType,
             timerPuzzleType = initialTimerPuzzleType,
             learnPuzzleType = initialLearnPuzzleType,
@@ -1159,12 +1159,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 when (res) {
                     is SolveResult.Success -> {
-                        val finalState = current.applyMoves(res.moves)
+                        val (fmtMoves, _) = CubeMove.formatForMetric(res.moves, emptyList(), _uiState.value.moveMetric)
+                        val finalState = current.applyMoves(fmtMoves)
                         val queue = ShapeModMoveQueueRequest(
                             id = animIdCounter.getAndIncrement(),
                             startState = current,
-                            moves = res.moves,
-                            stepDurationsMs = computeFastRampDurations(res.moves.size) { res.moves[it].quarterTurns == 2 }
+                            moves = fmtMoves,
+                            stepDurationsMs = computeFastRampDurations(fmtMoves.size) { fmtMoves[it].quarterTurns == 2 }
                         )
                         _uiState.update {
                             it.copy(
@@ -1511,7 +1512,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         nxnMovesFromSolved = mutableListOf()
         fastSequenceJob = viewModelScope.launch {
             val solved = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
-                CubeSolver.solve(current)
+                CubeSolver.solve(current, _uiState.value.moveMetric)
             }
             when (solved) {
                 is SolveResult.Success -> {
@@ -1574,14 +1575,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             when (result) {
                 is SolveResult.Success -> {
+                    val (fmtMoves, fmtStages) = CubeMove.formatForMetric(result.moves, result.stages, _uiState.value.moveMetric)
                     if (fromEdit) shapeModMovesFromSolved = null
                     _uiState.update {
                         it.copy(
                             currentScreen = AppScreen.SOLVE,
                             shapeModInitialState = state,
                             shapeModDisplayState = state,
-                            solutionMoves = result.moves,
-                            solutionStages = result.stages,
+                            solutionMoves = fmtMoves,
+                            solutionStages = fmtStages,
                             currentStepIndex = 0,
                             lastSolveElapsedMs = result.elapsedMs,
                             shapeModActiveAnimation = null,
@@ -1591,7 +1593,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             fromCameraScan = false
                         )
                     }
-                    showTimedStatusBanner(UiMessage.Solved(result.moves.size, result.elapsedMs))
+                    showTimedStatusBanner(UiMessage.Solved(fmtMoves.size, result.elapsedMs))
                 }
                 SolveResult.AlreadySolved -> {
                     _uiState.update {
@@ -1942,7 +1944,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     activeMoveQueue = null
                 )
             }
-            when (val result = CubeSolver.solve(cubeState)) {
+            when (val result = CubeSolver.solve(cubeState, _uiState.value.moveMetric)) {
                 is SolveResult.Success -> {
                     if (fromEdit) nxnMovesFromSolved = null
                     _uiState.update {
@@ -2494,10 +2496,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(autoCaptureHapticEnabled = enabled) }
     }
 
-    fun setDefaultCubeSizeMode(mode: Int) {
-        val valid = if (PuzzleType.entries.any { it.id == mode }) mode else AppPreferences.DEFAULT_MODE_REMEMBER
-        prefs.saveDefaultPuzzleMode(valid)
-        _uiState.update { it.copy(defaultCubeSizeMode = valid) }
+    fun setMoveMetric(metric: MoveMetric) {
+        prefs.saveMoveMetric(metric)
+        _uiState.update { st ->
+            if (st.solutionMoves.isNotEmpty() && st.currentStepIndex == 0 && !st.isPlaying &&
+                (st.puzzleType.isNxN || st.puzzleType.isShapeMod3x3)
+            ) {
+                val (fmtMoves, fmtStages) = CubeMove.formatForMetric(st.solutionMoves, st.solutionStages, metric)
+                st.copy(moveMetric = metric, solutionMoves = fmtMoves, solutionStages = fmtStages)
+            } else {
+                st.copy(moveMetric = metric)
+            }
+        }
     }
 
     fun setThemeMode(mode: ThemeMode) {
@@ -2635,8 +2645,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         prefs.savePuzzleType(type)
         val size = if (type.isNxN) type.cubeSize else 3
         val solvedNxN = CubeState.solved(size)
+        val metric = _uiState.value.moveMetric
+        val loadedCubeMoves = if (metric == MoveMetric.HTM) pattern.cubeMoves else pattern.quarterMoves
         val loadedCount = when {
-            type.isNxN || type.isShapeMod3x3 -> pattern.quarterMoves.size
+            type.isNxN || type.isShapeMod3x3 -> loadedCubeMoves.size
             else -> pattern.moveCount
         }
         _uiState.update {
@@ -2657,7 +2669,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 megaminxDisplayState = MegaminxState.SOLVED,
                 square1InitialState = Square1State.SOLVED,
                 square1DisplayState = Square1State.SOLVED,
-                solutionMoves = if (type.isNxN || type.isShapeMod3x3) pattern.quarterMoves else emptyList(),
+                solutionMoves = if (type.isNxN || type.isShapeMod3x3) loadedCubeMoves else emptyList(),
                 solutionStages = emptyList(),
                 pyraminxSolutionMoves = if (type == PuzzleType.PYRAMINX) pattern.pyraminxMoves else emptyList(),
                 skewbSolutionMoves = if (type == PuzzleType.SKEWB) pattern.skewbMoves else emptyList(),
@@ -2885,7 +2897,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 megaminxDisplayState = megaSetup,
                 square1InitialState = sq1Setup,
                 square1DisplayState = sq1Setup,
-                solutionMoves = if (type.isNxN || type.isShapeMod3x3) entry.quarterMoves else emptyList(),
+                solutionMoves = if (type.isNxN || type.isShapeMod3x3) {
+                    if (_uiState.value.moveMetric == MoveMetric.HTM) entry.cubeMoves else entry.quarterMoves
+                } else emptyList(),
                 solutionStages = emptyList(),
                 pyraminxSolutionMoves = if (type == PuzzleType.PYRAMINX) entry.pyraminxMoves else emptyList(),
                 skewbSolutionMoves = if (type == PuzzleType.SKEWB) entry.skewbMoves else emptyList(),

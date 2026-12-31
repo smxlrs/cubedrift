@@ -32,7 +32,6 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -118,10 +117,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlin.math.roundToInt
 import com.kubodrift.app.cube.CubeFace
-import com.kubodrift.app.cube.CubeMove
 import com.kubodrift.app.cube.PuzzleType
 import com.kubodrift.app.cube.SolutionStage
-import com.kubodrift.app.data.AppPreferences
+import com.kubodrift.app.data.MoveMetric
 import com.kubodrift.app.data.ScanColorProfile
 import com.kubodrift.app.data.ScanTolerance
 import com.kubodrift.app.data.ThemeMode
@@ -133,7 +131,6 @@ import com.kubodrift.app.i18n.AppLanguage
 import com.kubodrift.app.i18n.LocalAppStrings
 import com.kubodrift.app.i18n.featureStringsFor
 import com.kubodrift.app.pyraminx.PyraminxFace
-import com.kubodrift.app.pyraminx.PyraminxMove
 import com.kubodrift.app.megaminx.MegaminxColor
 import com.kubodrift.app.megaminx.MegaminxFace
 import com.kubodrift.app.megaminx.MegaminxState
@@ -141,7 +138,6 @@ import com.kubodrift.app.skewb.SkewbState
 import kotlin.math.hypot
 import com.kubodrift.app.ui.components.IconClickEffect
 import com.kubodrift.app.ui.components.InteractiveCircleButton
-import com.kubodrift.app.ui.components.PuzzleIcon
 import com.kubodrift.app.ui.components.PuzzlePickerButton
 import com.kubodrift.app.ui.components.PuzzlePickerPopoverOverlay
 import com.kubodrift.app.ui.components.SpringPopupSpecs
@@ -172,7 +168,7 @@ fun HomeSolveScreen(
     onSetUiHapticEnabled: (Boolean) -> Unit = {},
     onSetManualCaptureHapticEnabled: (Boolean) -> Unit = {},
     onSetAutoCaptureHapticEnabled: (Boolean) -> Unit = {},
-    onSetDefaultCubeSizeMode: (Int) -> Unit = {},
+    onSetMoveMetric: (MoveMetric) -> Unit = {},
     onSetScanColorProfile: (ScanColorProfile) -> Unit = {},
     onSetScanTolerance: (ScanTolerance) -> Unit = {},
     onSetTopFacePreference: (TopFacePreference) -> Unit = {},
@@ -695,7 +691,8 @@ fun HomeSolveScreen(
             verticalCenterFraction = cubeCenterY,
             horizontalCenterFraction = cubeCenterX,
             isLightMode = isLightMode,
-            topFaceYellow = uiState.topFacePreference == TopFacePreference.YELLOW_TOP,
+            topFaceYellow = uiState.topFacePreference == TopFacePreference.YELLOW_TOP &&
+                uiState.puzzleType.supportsTopFacePreference,
             isPyraminx = uiState.isPyraminx,
             pyraminxState = uiState.pyraminxDisplayState,
             pyraminxAnimationRequest = uiState.pyraminxActiveAnimation,
@@ -1323,7 +1320,7 @@ fun HomeSolveScreen(
             transformOrigin = modalOrigin,
             themeMode = uiState.themeMode,
             language = uiState.language,
-            defaultCubeSizeMode = uiState.defaultCubeSizeMode,
+            moveMetric = uiState.moveMetric,
             soundEnabled = uiState.soundEnabled,
             turnSoundEnabled = uiState.turnSoundEnabled,
             manualCaptureSoundEnabled = uiState.manualCaptureSoundEnabled,
@@ -1340,9 +1337,9 @@ fun HomeSolveScreen(
                 if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 onSetLanguage(lang)
             },
-            onSelectDefaultMode = { mode ->
+            onSelectMoveMetric = { metric ->
                 if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                onSetDefaultCubeSizeMode(mode)
+                onSetMoveMetric(metric)
             },
             onToggleSound = onSetSoundEnabled,
             onToggleTurnSound = onSetTurnSoundEnabled,
@@ -1922,7 +1919,7 @@ private fun SettingsDialog(
     transformOrigin: TransformOrigin,
     themeMode: ThemeMode,
     language: AppLanguage,
-    defaultCubeSizeMode: Int,
+    moveMetric: MoveMetric = MoveMetric.HTM,
     soundEnabled: Boolean,
     turnSoundEnabled: Boolean,
     manualCaptureSoundEnabled: Boolean,
@@ -1933,7 +1930,7 @@ private fun SettingsDialog(
     autoCaptureHapticEnabled: Boolean,
     onSelectThemeMode: (ThemeMode) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
-    onSelectDefaultMode: (Int) -> Unit,
+    onSelectMoveMetric: (MoveMetric) -> Unit = {},
     onToggleSound: (Boolean) -> Unit,
     onToggleTurnSound: (Boolean) -> Unit,
     onToggleManualCaptureSound: (Boolean) -> Unit,
@@ -1957,28 +1954,13 @@ private fun SettingsDialog(
         ThemeMode.LIGHT to strings.themeLight,
         ThemeMode.DARK to strings.themeDark
     )
-    val modeOptions = listOf(
-        AppPreferences.DEFAULT_MODE_REMEMBER to strings.rememberLast,
-        2 to strings.size2Short,
-        3 to strings.size3Short,
-        4 to strings.size4Short,
-        5 to strings.size5Short,
-        6 to strings.size6Short,
-        7 to strings.size7Short,
-        PuzzleType.PYRAMINX.id to strings.pyraminxShort,
-        PuzzleType.SKEWB.id to strings.skewbShort,
-        PuzzleType.MEGAMINX.id to strings.megaminxShort,
-        PuzzleType.SQUARE_1.id to strings.square1Short,
-        PuzzleType.MIRROR_CUBE.id to strings.mirrorShort,
-        PuzzleType.MASTERMORPHIX.id to strings.mastermorphixShort
-    )
     val currentThemeLabel = themeOptions.firstOrNull { it.first == themeMode }?.second ?: strings.followSystem
     val currentLangLabel = if (language == AppLanguage.SYSTEM) strings.followSystem else language.nativeName
-    val currentCubeLabel = modeOptions.firstOrNull { it.first == defaultCubeSizeMode }?.second ?: strings.rememberLast
+    val currentMoveMetricLabel = if (moveMetric == MoveMetric.HTM) fs.moveMetricHtm else fs.moveMetricQtm
 
     var themeExpanded by remember { mutableStateOf(false) }
     var langExpanded by remember { mutableStateOf(false) }
-    var cubeExpanded by remember { mutableStateOf(false) }
+    var moveMetricExpanded by remember { mutableStateOf(false) }
     var soundExpanded by remember { mutableStateOf(false) }
     var hapticExpanded by remember { mutableStateOf(false) }
     var scanExpanded by remember { mutableStateOf(false) }
@@ -2083,34 +2065,42 @@ private fun SettingsDialog(
                 }
 
                 SettingsExpandableSection(
-                    title = strings.settingDefaultCube,
-                    subtitle = currentCubeLabel,
-                    expanded = cubeExpanded,
-                    onToggleExpand = { cubeExpanded = !cubeExpanded }
+                    title = fs.settingMoveMetric,
+                    subtitle = currentMoveMetricLabel,
+                    expanded = moveMetricExpanded,
+                    onToggleExpand = { moveMetricExpanded = !moveMetricExpanded }
                 ) {
-                    SettingsOptionPill(
-                        label = strings.rememberLast,
-                        selected = defaultCubeSizeMode == AppPreferences.DEFAULT_MODE_REMEMBER,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        onClick = { onSelectDefaultMode(AppPreferences.DEFAULT_MODE_REMEMBER) }
-                    )
-                    for (chunk in modeOptions.drop(1).chunked(3)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            for ((mode, label) in chunk) {
-                                SettingsOptionPill(
-                                    label = label,
-                                    selected = defaultCubeSizeMode == mode,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = { onSelectDefaultMode(mode) }
-                                )
-                            }
-                            repeat(3 - chunk.size) {
-                                Spacer(modifier = Modifier.weight(1f))
-                            }
-                        }
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SettingsOptionPill(
+                            label = fs.moveMetricHtm,
+                            selected = moveMetric == MoveMetric.HTM,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSelectMoveMetric(MoveMetric.HTM) }
+                        )
+                        SettingsOptionPill(
+                            label = fs.moveMetricQtm,
+                            selected = moveMetric == MoveMetric.QTM,
+                            modifier = Modifier.weight(1f),
+                            onClick = { onSelectMoveMetric(MoveMetric.QTM) }
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CubeColors.SurfaceCard)
+                            .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = if (moveMetric == MoveMetric.HTM) fs.moveMetricHtmDesc else fs.moveMetricQtmDesc,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = CubeColors.TextSecondary
+                        )
                     }
                 }
 
@@ -2228,6 +2218,21 @@ private fun SettingsDialog(
                                 onClick = { onSelectTopFacePreference(pref) }
                             )
                         }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(CubeColors.SurfaceCard)
+                            .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(12.dp))
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                    ) {
+                        Text(
+                            text = fs.topFaceSupportedDesc,
+                            fontSize = 11.5.sp,
+                            lineHeight = 16.sp,
+                            color = CubeColors.TextSecondary
+                        )
                     }
                 }
             }

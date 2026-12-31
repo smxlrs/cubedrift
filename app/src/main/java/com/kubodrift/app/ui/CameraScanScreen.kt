@@ -37,7 +37,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ArrowBackIosNew
 import androidx.compose.material.icons.rounded.AutoMode
-import androidx.compose.material.icons.rounded.CameraAlt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.FlashOff
@@ -211,11 +210,20 @@ fun CameraScanScreen(
         }
     }
 
+    var displayCenterFace by remember { mutableStateOf(activeFace) }
+    LaunchedEffect(activeFace, isTransitioning) {
+        if (!isTransitioning) {
+            displayCenterFace = activeFace
+        }
+    }
+
     fun triggerFaceTransition(fromFace: CubeFace, toFace: CubeFace, onSwitch: () -> Unit) {
         if (fromFace == toFace) {
+            displayCenterFace = toFace
             onSwitch()
             return
         }
+        displayCenterFace = fromFace
         isTransitioning = true
         showTransitionCube = true
         onSwitch()
@@ -224,10 +232,12 @@ fun CameraScanScreen(
             toFace = toFace,
             centerless = isCenterless,
             onFadeOutStart = {
+                displayCenterFace = toFace
                 showTransitionCube = false
                 sweepTrigger++
             },
             onFinished = {
+                displayCenterFace = toFace
                 isTransitioning = false
                 showTransitionCube = false
             }
@@ -539,13 +549,13 @@ fun CameraScanScreen(
                                 val tileTopLeft = Offset(cx - tileSize * 0.5f, cy - tileSize * 0.5f)
                                 val tileRectSize = Size(tileSize, tileSize)
                                 drawRoundRect(
-                                    color = activeFace.defaultCenter.composeColor.copy(alpha = dotsAlpha),
+                                    color = displayCenterFace.defaultCenter.composeColor.copy(alpha = dotsAlpha),
                                     topLeft = tileTopLeft,
                                     size = tileRectSize,
                                     cornerRadius = tileCorner
                                 )
                                 drawRoundRect(
-                                    color = (if (activeFace.defaultCenter.useDarkContent) {
+                                    color = (if (displayCenterFace.defaultCenter.useDarkContent) {
                                         Color(0xB30F172A)
                                     } else {
                                         Color(0xE6FFFFFF)
@@ -557,7 +567,7 @@ fun CameraScanScreen(
                                 )
                                 val innerSize = (if (n == 5) 12f else 18f).dp.toPx()
                                 drawRoundRect(
-                                    color = (if (activeFace.defaultCenter.useDarkContent) {
+                                    color = (if (displayCenterFace.defaultCenter.useDarkContent) {
                                         Color(0x400F172A)
                                     } else {
                                         Color(0x55FFFFFF)
