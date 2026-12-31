@@ -504,7 +504,11 @@ fun HomeSolveScreen(
                 },
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = if (isTabletLandscape) 24.dp else 18.dp),
+                    .padding(
+                        start = 16.dp,
+                        end = 16.dp,
+                        bottom = if (isTabletLandscape) 24.dp else 18.dp
+                    ),
                 label = "ActiveMovePill"
             ) { info ->
                 if (info != null) {
@@ -529,16 +533,27 @@ fun HomeSolveScreen(
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
+                                .heightIn(min = 34.dp)
+                                .widthIn(min = 34.dp)
                                 .clip(CircleShape)
-                                .background(badgeColor),
+                                .background(badgeColor)
+                                .padding(
+                                    horizontal = if (notation.length >= 3) 10.dp else 6.dp,
+                                    vertical = 4.dp
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
                                 text = notation,
                                 style = TextStyle(textDirection = TextDirection.Ltr),
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (notation.length >= 3) 12.sp else 14.sp,
+                                fontSize = when {
+                                    notation.length >= 4 -> 12.sp
+                                    notation.length == 3 -> 13.sp
+                                    else -> 14.sp
+                                },
+                                maxLines = 1,
+                                softWrap = false,
                                 color = if (darkText) Color(0xFF0F172A) else Color.White
                             )
                         }
@@ -547,6 +562,8 @@ fun HomeSolveScreen(
                             text = instruction,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.Medium,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
                             color = CubeColors.TextPrimary
                         )
                     }

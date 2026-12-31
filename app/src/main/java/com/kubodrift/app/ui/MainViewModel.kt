@@ -193,6 +193,8 @@ data class MainUiState(
     val square1EditHistory: List<Square1Move> = emptyList(),
     val square1EditTopPieces: List<Int> = Square1State.SOLVED.layerPieces(isTop = true).map { it.first },
     val square1EditBottomPieces: List<Int> = Square1State.SOLVED.layerPieces(isTop = false).map { it.first },
+    val square1EditTopOffset: Int = 0,
+    val square1EditBottomOffset: Int = 0,
     val square1EditEquatorFlipped: Boolean = false,
     val square1EditActiveLayerTop: Boolean = true,
 
@@ -464,6 +466,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     square1EditHistory = emptyList(),
                     square1EditTopPieces = state.square1DisplayState.layerPieces(isTop = true).map { it.first },
                     square1EditBottomPieces = state.square1DisplayState.layerPieces(isTop = false).map { it.first },
+                    square1EditTopOffset = state.square1DisplayState.layerPieces(isTop = true).firstOrNull()?.second ?: 0,
+                    square1EditBottomOffset = state.square1DisplayState.layerPieces(isTop = false).firstOrNull()?.second ?: 0,
                     square1EditEquatorFlipped = state.square1DisplayState.equatorFlipped,
                     square1EditActiveLayerTop = true,
                     shapeModEditState = state.shapeModDisplayState,
@@ -491,6 +495,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             square1EditHistory = emptyList(),
                             square1EditTopPieces = state.square1DisplayState.layerPieces(isTop = true).map { it.first },
                             square1EditBottomPieces = state.square1DisplayState.layerPieces(isTop = false).map { it.first },
+                            square1EditTopOffset = state.square1DisplayState.layerPieces(isTop = true).firstOrNull()?.second ?: 0,
+                            square1EditBottomOffset = state.square1DisplayState.layerPieces(isTop = false).firstOrNull()?.second ?: 0,
                             square1EditEquatorFlipped = state.square1DisplayState.equatorFlipped,
                             square1EditActiveLayerTop = true,
                             shapeModEditState = state.shapeModDisplayState,
@@ -653,6 +659,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     square1EditHistory = emptyList(),
                     square1EditTopPieces = Square1State.SOLVED.layerPieces(isTop = true).map { p -> p.first },
                     square1EditBottomPieces = Square1State.SOLVED.layerPieces(isTop = false).map { p -> p.first },
+                    square1EditTopOffset = 0,
+                    square1EditBottomOffset = 0,
                     square1EditEquatorFlipped = false,
                     square1EditActiveLayerTop = true,
                     megaminxSolutionMoves = emptyList(),
@@ -3229,7 +3237,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val botUsed = st.square1EditBottomPieces.sumOf { Square1State.PIECES[it].width }
             if (st.square1EditActiveLayerTop && topUsed + width <= 12) {
                 val nextTop = st.square1EditTopPieces + pieceId
-                val built = Square1State.fromPieceLists(nextTop, st.square1EditBottomPieces, st.square1EditEquatorFlipped)
+                val built = Square1State.fromPieceLists(
+                    nextTop, st.square1EditBottomPieces, st.square1EditEquatorFlipped,
+                    st.square1EditTopOffset, st.square1EditBottomOffset
+                )
                 st.copy(
                     square1EditTopPieces = nextTop,
                     square1EditState = built ?: st.square1EditState,
@@ -3239,7 +3250,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             } else if (!st.square1EditActiveLayerTop && botUsed + width <= 12) {
                 val nextBot = st.square1EditBottomPieces + pieceId
-                val built = Square1State.fromPieceLists(st.square1EditTopPieces, nextBot, st.square1EditEquatorFlipped)
+                val built = Square1State.fromPieceLists(
+                    st.square1EditTopPieces, nextBot, st.square1EditEquatorFlipped,
+                    st.square1EditTopOffset, st.square1EditBottomOffset
+                )
                 st.copy(
                     square1EditBottomPieces = nextBot,
                     square1EditState = built ?: st.square1EditState,
@@ -3255,15 +3269,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun removeSquare1EditPiece(isTop: Boolean, indexInList: Int) {
         _uiState.update { st ->
             if (isTop && indexInList in st.square1EditTopPieces.indices) {
+                val next = st.square1EditTopPieces.toMutableList().apply { removeAt(indexInList) }
                 st.copy(
-                    square1EditTopPieces = st.square1EditTopPieces.toMutableList().apply { removeAt(indexInList) },
+                    square1EditTopPieces = next,
+                    square1EditTopOffset = if (next.isEmpty()) 0 else st.square1EditTopOffset,
                     square1EditHistory = emptyList(),
                     square1EditActiveLayerTop = true,
                     editErrorMessage = null
                 )
             } else if (!isTop && indexInList in st.square1EditBottomPieces.indices) {
+                val next = st.square1EditBottomPieces.toMutableList().apply { removeAt(indexInList) }
                 st.copy(
-                    square1EditBottomPieces = st.square1EditBottomPieces.toMutableList().apply { removeAt(indexInList) },
+                    square1EditBottomPieces = next,
+                    square1EditBottomOffset = if (next.isEmpty()) 0 else st.square1EditBottomOffset,
                     square1EditHistory = emptyList(),
                     square1EditActiveLayerTop = false,
                     editErrorMessage = null
@@ -3274,19 +3292,57 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun clearSquare1EditLayer(isTop: Boolean) {
+        _uiState.update { st ->
+            if (isTop) {
+                st.copy(
+                    square1EditTopPieces = emptyList(),
+                    square1EditTopOffset = 0,
+                    square1EditHistory = emptyList(),
+                    square1EditActiveLayerTop = true,
+                    editErrorMessage = null
+                )
+            } else {
+                st.copy(
+                    square1EditBottomPieces = emptyList(),
+                    square1EditBottomOffset = 0,
+                    square1EditHistory = emptyList(),
+                    square1EditActiveLayerTop = false,
+                    editErrorMessage = null
+                )
+            }
+        }
+    }
+
     fun rotateSquare1EditLayer(isTop: Boolean, delta: Int) {
         _uiState.update { st ->
             val topSum = st.square1EditTopPieces.sumOf { Square1State.PIECES[it].width }
             val botSum = st.square1EditBottomPieces.sumOf { Square1State.PIECES[it].width }
-            if (topSum != 12 || botSum != 12) return@update st
+            if (topSum != 12 || botSum != 12) {
+                return@update if (isTop) {
+                    st.copy(
+                        square1EditTopOffset = ((st.square1EditTopOffset - delta) % 12 + 12) % 12,
+                        editErrorMessage = null
+                    )
+                } else {
+                    st.copy(
+                        square1EditBottomOffset = ((st.square1EditBottomOffset + delta) % 12 + 12) % 12,
+                        editErrorMessage = null
+                    )
+                }
+            }
             val mv = if (isTop) Square1Move.Turn(Square1Move.normalizeTurn(delta), 0)
             else Square1Move.Turn(0, Square1Move.normalizeTurn(delta))
             val next = st.square1EditState.applyMove(mv)
+            val tPairs = next.layerPieces(isTop = true)
+            val bPairs = next.layerPieces(isTop = false)
             st.copy(
                 square1EditState = next,
                 square1EditHistory = st.square1EditHistory + mv,
-                square1EditTopPieces = next.layerPieces(isTop = true).map { it.first },
-                square1EditBottomPieces = next.layerPieces(isTop = false).map { it.first },
+                square1EditTopPieces = tPairs.map { it.first },
+                square1EditBottomPieces = bPairs.map { it.first },
+                square1EditTopOffset = tPairs.firstOrNull()?.second ?: 0,
+                square1EditBottomOffset = bPairs.firstOrNull()?.second ?: 0,
                 editErrorMessage = null
             )
         }
@@ -3299,11 +3355,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (topSum != 12 || botSum != 12) return@update st
             if (!st.square1EditState.canSlice()) return@update st
             val next = st.square1EditState.applySlice()
+            val tPairs = next.layerPieces(isTop = true)
+            val bPairs = next.layerPieces(isTop = false)
             st.copy(
                 square1EditState = next,
                 square1EditHistory = st.square1EditHistory + Square1Move.Slice,
-                square1EditTopPieces = next.layerPieces(isTop = true).map { it.first },
-                square1EditBottomPieces = next.layerPieces(isTop = false).map { it.first },
+                square1EditTopPieces = tPairs.map { it.first },
+                square1EditBottomPieces = bPairs.map { it.first },
+                square1EditTopOffset = tPairs.firstOrNull()?.second ?: 0,
+                square1EditBottomOffset = bPairs.firstOrNull()?.second ?: 0,
                 square1EditEquatorFlipped = next.equatorFlipped,
                 editErrorMessage = null
             )
@@ -3315,11 +3375,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (st.square1EditHistory.isEmpty()) return@update st
             val last = st.square1EditHistory.last()
             val prev = st.square1EditState.applyMove(last.inverse())
+            val tPairs = prev.layerPieces(isTop = true)
+            val bPairs = prev.layerPieces(isTop = false)
             st.copy(
                 square1EditState = prev,
                 square1EditHistory = st.square1EditHistory.dropLast(1),
-                square1EditTopPieces = prev.layerPieces(isTop = true).map { it.first },
-                square1EditBottomPieces = prev.layerPieces(isTop = false).map { it.first },
+                square1EditTopPieces = tPairs.map { it.first },
+                square1EditBottomPieces = bPairs.map { it.first },
+                square1EditTopOffset = tPairs.firstOrNull()?.second ?: 0,
+                square1EditBottomOffset = bPairs.firstOrNull()?.second ?: 0,
                 square1EditEquatorFlipped = prev.equatorFlipped,
                 editErrorMessage = null
             )
@@ -3344,6 +3408,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 square1EditHistory = emptyList(),
                 square1EditTopPieces = emptyList(),
                 square1EditBottomPieces = emptyList(),
+                square1EditTopOffset = 0,
+                square1EditBottomOffset = 0,
                 square1EditEquatorFlipped = false,
                 square1EditActiveLayerTop = true,
                 editErrorMessage = null
@@ -3358,6 +3424,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 square1EditHistory = emptyList(),
                 square1EditTopPieces = Square1State.SOLVED.layerPieces(isTop = true).map { p -> p.first },
                 square1EditBottomPieces = Square1State.SOLVED.layerPieces(isTop = false).map { p -> p.first },
+                square1EditTopOffset = 0,
+                square1EditBottomOffset = 0,
                 square1EditEquatorFlipped = false,
                 square1EditActiveLayerTop = true,
                 editErrorMessage = null

@@ -230,6 +230,7 @@ fun MirrorEditScreen(
                     isMirrorCube = true,
                     shapeModState = uiState.shapeModEditState,
                     shapeModAnimationRequest = localAnim,
+                    mirrorThicknessPreviewGrid = if (modeTab == 2) uiState.mirrorThicknessGrid else null,
                     modifier = Modifier.fillMaxSize()
                 )
                 Row(
@@ -274,9 +275,11 @@ fun MirrorEditScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (modeTab == 1) {
-                            if (isZh) "选槽位 → 点目标块互换，再点旋转朝向" else "Pick slot → tap piece to swap, tap again to twist"
-                        } else fs.editMirrorHoldGuide,
+                        text = when (modeTab) {
+                            1 -> if (isZh) "选槽位 → 点目标块互换，再点旋转朝向" else "Pick slot → tap piece to swap, tap again to twist"
+                            2 -> if (isZh) "点下方展开图填厚度，上方 3D 实时同步凹凸轮廓" else "Tap net cells below — 3D preview updates live"
+                            else -> fs.editMirrorHoldGuide
+                        },
                         fontSize = 10.5.sp,
                         color = CubeColors.TextSecondary,
                         textAlign = TextAlign.Center,
@@ -439,6 +442,9 @@ fun MirrorEditScreen(
                         .clickable {
                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             modeTab = idx
+                            if (idx == 1) {
+                                glController.flashShapeModSlot(if (pieceKind == 0) selectedCornerSlot else selectedEdgeSlot)
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -662,6 +668,7 @@ fun MirrorEditScreen(
                                         .clickable {
                                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             pieceKind = idx
+                                            glController.flashShapeModSlot(if (idx == 0) selectedCornerSlot else selectedEdgeSlot)
                                         },
                                     contentAlignment = Alignment.Center
                                 ) {
@@ -713,6 +720,7 @@ fun MirrorEditScreen(
                                                 .clickable {
                                                     if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                     if (pieceKind == 0) selectedCornerSlot = sm.slot else selectedEdgeSlot = sm.slot
+                                                    glController.flashShapeModSlot(sm.slot)
                                                 }
                                                 .padding(vertical = 5.dp, horizontal = 3.dp),
                                             horizontalAlignment = Alignment.CenterHorizontally
@@ -1030,7 +1038,7 @@ fun MirrorEditScreen(
                         }
                     }
                 } else {
-                    previewPane(Modifier.fillMaxWidth().height(145.dp), true)
+                    previewPane(Modifier.fillMaxWidth().height(168.dp), false)
                     Spacer(modifier = Modifier.height(8.dp))
                     Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
                         gridEditorPane()

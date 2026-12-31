@@ -1,5 +1,7 @@
 package com.kubodrift.app.gl
 
+import com.kubodrift.app.cube.CubeColor
+import com.kubodrift.app.cube.CubeFace
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
@@ -248,6 +250,72 @@ object ShapeModMeshBuilder {
                     if (ix == 0) stickers.add(SILVER_L to buildStickerMesh(polys[3], floatArrayOf(-1f, 0f, 0f), centroid))
                     if (iz == 2) stickers.add(SILVER_F to buildStickerMesh(polys[4], floatArrayOf(0f, 0f, 1f), centroid))
                     if (iz == 0) stickers.add(SILVER_B to buildStickerMesh(polys[5], floatArrayOf(0f, 0f, -1f), centroid))
+                    pieces[ix * 9 + iy * 3 + iz] = ShapeModPieceMesh(buildBodyMesh(polys, centroid), stickers)
+                }
+            }
+        }
+        return pieces
+    }
+
+    /**
+     * Live 3D preview meshes built directly from the 54-cell Mirror thickness grid (allowing
+     * partial or temporarily invalid combinations so the user gets immediate visual feedback).
+     */
+    fun buildMirrorPiecesFromGrid(grid: List<CubeColor?>): Array<ShapeModPieceMesh?> {
+        fun ext(c: CubeColor?): Float = when (c) {
+            CubeColor.U -> 0.56f
+            CubeColor.L -> 0.72f
+            CubeColor.B -> 0.88f
+            CubeColor.F -> 1.06f
+            CubeColor.D -> 1.24f
+            CubeColor.R -> 1.42f
+            null -> 0.80f
+        }
+        val slateUnfilled = floatArrayOf(0.28f, 0.33f, 0.42f)
+        val levelSilverU = floatArrayOf(0.88f, 0.91f, 0.96f)
+        val levelSilverL = floatArrayOf(0.82f, 0.86f, 0.92f)
+        val levelSilverB = floatArrayOf(0.76f, 0.80f, 0.88f)
+        val levelSilverF = floatArrayOf(0.71f, 0.76f, 0.84f)
+        val levelSilverD = floatArrayOf(0.66f, 0.71f, 0.80f)
+        val levelSilverR = floatArrayOf(0.61f, 0.67f, 0.76f)
+        fun tint(c: CubeColor?): FloatArray = when (c) {
+            CubeColor.U -> levelSilverU
+            CubeColor.L -> levelSilverL
+            CubeColor.B -> levelSilverB
+            CubeColor.F -> levelSilverF
+            CubeColor.D -> levelSilverD
+            CubeColor.R -> levelSilverR
+            null -> slateUnfilled
+        }
+
+        val pieces = arrayOfNulls<ShapeModPieceMesh>(27)
+        for (ix in 0..2) {
+            for (iy in 0..2) {
+                for (iz in 0..2) {
+                    if (ix == 1 && iy == 1 && iz == 1) continue
+                    val colL = if (ix == 0) grid.getOrNull(CubeFace.L.offset(3) + (2 - iy) * 3 + iz) else null
+                    val colR = if (ix == 2) grid.getOrNull(CubeFace.R.offset(3) + (2 - iy) * 3 + (2 - iz)) else null
+                    val colD = if (iy == 0) grid.getOrNull(CubeFace.D.offset(3) + (2 - iz) * 3 + ix) else null
+                    val colU = if (iy == 2) grid.getOrNull(CubeFace.U.offset(3) + iz * 3 + ix) else null
+                    val colB = if (iz == 0) grid.getOrNull(CubeFace.B.offset(3) + (2 - iy) * 3 + (2 - ix)) else null
+                    val colF = if (iz == 2) grid.getOrNull(CubeFace.F.offset(3) + (2 - iy) * 3 + ix) else null
+
+                    val x0 = if (ix == 0) -CUT - ext(colL) else if (ix == 1) -CUT else CUT
+                    val x1 = if (ix == 2) CUT + ext(colR) else if (ix == 1) CUT else -CUT
+                    val y0 = if (iy == 0) -CUT - ext(colD) else if (iy == 1) -CUT else CUT
+                    val y1 = if (iy == 2) CUT + ext(colU) else if (iy == 1) CUT else -CUT
+                    val z0 = if (iz == 0) -CUT - ext(colB) else if (iz == 1) -CUT else CUT
+                    val z1 = if (iz == 2) CUT + ext(colF) else if (iz == 1) CUT else -CUT
+
+                    val polys = boxPolys(x0, x1, y0, y1, z0, z1)
+                    val centroid = floatArrayOf((x0 + x1) * 0.5f, (y0 + y1) * 0.5f, (z0 + z1) * 0.5f)
+                    val stickers = ArrayList<Pair<FloatArray, MeshData>>(3)
+                    if (iy == 2) stickers.add(tint(colU) to buildStickerMesh(polys[0], floatArrayOf(0f, 1f, 0f), centroid))
+                    if (iy == 0) stickers.add(tint(colD) to buildStickerMesh(polys[1], floatArrayOf(0f, -1f, 0f), centroid))
+                    if (ix == 2) stickers.add(tint(colR) to buildStickerMesh(polys[2], floatArrayOf(1f, 0f, 0f), centroid))
+                    if (ix == 0) stickers.add(tint(colL) to buildStickerMesh(polys[3], floatArrayOf(-1f, 0f, 0f), centroid))
+                    if (iz == 2) stickers.add(tint(colF) to buildStickerMesh(polys[4], floatArrayOf(0f, 0f, 1f), centroid))
+                    if (iz == 0) stickers.add(tint(colB) to buildStickerMesh(polys[5], floatArrayOf(0f, 0f, -1f), centroid))
                     pieces[ix * 9 + iy * 3 + iz] = ShapeModPieceMesh(buildBodyMesh(polys, centroid), stickers)
                 }
             }

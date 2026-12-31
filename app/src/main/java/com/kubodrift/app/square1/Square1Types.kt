@@ -250,26 +250,42 @@ class Square1State(
             return starts == 8 && corners == 4
         }
 
-        /** Builds a Square1State from ordered piece lists starting at slot 0 (+15° seam). */
+        /** Returns (pieceId, startSlot) pairs starting at [offset] mod 12 for any partial or full list. */
+        fun computeLayerPairs(pieces: List<Int>, offset: Int = 0): List<Pair<Int, Int>> {
+            val base = ((offset % 12) + 12) % 12
+            var cursor = 0
+            val out = ArrayList<Pair<Int, Int>>(pieces.size)
+            for (pid in pieces) {
+                if (pid !in 0..15) continue
+                out.add(pid to ((base + cursor) % 12))
+                cursor += PIECES[pid].width
+            }
+            return out
+        }
+
+        /** Builds a Square1State from ordered piece lists starting at topOffset / bottomOffset mod 12. */
         fun fromPieceLists(
             topPieces: List<Int>,
             bottomPieces: List<Int>,
-            equatorFlipped: Boolean = false
+            equatorFlipped: Boolean = false,
+            topOffset: Int = 0,
+            bottomOffset: Int = 0
         ): Square1State? {
-            val uArr = expandLayer(topPieces) ?: return null
-            val dArr = expandLayer(bottomPieces) ?: return null
+            val uArr = expandLayer(topPieces, topOffset) ?: return null
+            val dArr = expandLayer(bottomPieces, bottomOffset) ?: return null
             val st = Square1State(uArr, dArr, equatorFlipped)
             return if (st.validatePieces() == null) st else null
         }
 
-        private fun expandLayer(pieces: List<Int>): IntArray? {
+        private fun expandLayer(pieces: List<Int>, offset: Int = 0): IntArray? {
             val out = IntArray(12)
+            val offsetNorm = ((offset % 12) + 12) % 12
             var idx = 0
             for (pid in pieces) {
                 if (pid !in 0..15) return null
                 val w = PIECES[pid].width
                 if (idx + w > 12) return null
-                repeat(w) { out[idx++] = pid }
+                repeat(w) { out[(idx + offsetNorm) % 12] = pid; idx++ }
             }
             return if (idx == 12) out else null
         }

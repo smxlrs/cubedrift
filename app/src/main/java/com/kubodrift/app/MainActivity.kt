@@ -14,6 +14,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -183,7 +184,12 @@ class MainActivity : ComponentActivity() {
                         AnimatedContent(
                             targetState = uiState.currentScreen,
                             transitionSpec = {
-                                fadeIn(tween(260)) togetherWith fadeOut(tween(220))
+                                if (initialState == AppScreen.SOLVE && targetState == AppScreen.SCAN) {
+                                    fadeIn(tween(300, easing = FastOutSlowInEasing)) togetherWith
+                                        fadeOut(tween(280, easing = FastOutSlowInEasing))
+                                } else {
+                                    fadeIn(tween(260)) togetherWith fadeOut(tween(220))
+                                }
                             },
                             label = "ScreenTransition"
                         ) { screen ->
@@ -303,6 +309,7 @@ class MainActivity : ComponentActivity() {
                                         onSlice = vm::sliceSquare1Edit,
                                         onUndoMove = vm::undoSquare1EditMove,
                                         onToggleEquator = vm::toggleSquare1EditEquator,
+                                        onClearActiveLayer = vm::clearSquare1EditLayer,
                                         onClearAll = vm::clearSquare1Edit,
                                         onReset = vm::resetSquare1Edit,
                                         onSolve = vm::solveEditedSquare1
@@ -370,6 +377,7 @@ class MainActivity : ComponentActivity() {
                                         onSlice = vm::sliceSquare1Edit,
                                         onUndoMove = vm::undoSquare1EditMove,
                                         onToggleEquator = vm::toggleSquare1EditEquator,
+                                        onClearActiveLayer = vm::clearSquare1EditLayer,
                                         onClearAll = vm::clearSquare1Edit,
                                         onReset = vm::resetSquare1Edit,
                                         onSolve = vm::solveEditedSquare1

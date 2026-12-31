@@ -6,6 +6,7 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
+import com.kubodrift.app.cube.CubeColor
 import com.kubodrift.app.cube.CubeFace
 import com.kubodrift.app.cube.CubeMove
 import com.kubodrift.app.cube.CubeState
@@ -112,6 +113,14 @@ data class Square1MoveQueueRequest(
     val stepDurationsMs: List<Long>
 )
 
+data class Square1PartialPreview(
+    val topPairs: List<Pair<Int, Int>>,
+    val bottomPairs: List<Pair<Int, Int>>,
+    val equatorFlipped: Boolean,
+    val nextSlotIsTop: Boolean,
+    val nextSlotIndex: Int // -1 if active layer is full
+)
+
 data class ShapeModMoveAnimationRequest(
     val id: Long,
     val baseState: SuperCube3x3State,
@@ -187,6 +196,32 @@ class CubeRenderer : GLSurfaceView.Renderer {
     private var mastermorphixPieces: Array<ShapeModPieceMesh?>? = null
     private var shapeModCoreMesh: MeshData? = null
     private var mastermorphixCoreMesh: MeshData? = null
+
+    // Live Mirror Cube thickness-grid preview (updates every cell immediately even before full 54-cell validity)
+    @Volatile
+    private var mirrorThicknessPreviewGrid: List<CubeColor?>? = null
+    private var lastBuiltMirrorGrid: List<CubeColor?>? = null
+    private var mirrorGridPieces: Array<ShapeModPieceMesh?>? = null
+
+    // Live Square-1 partial assembly preview
+    @Volatile
+    private var square1PartialPreview: Square1PartialPreview? = null
+
+    // 3D slot flash pulse feedback for piece-assembly editors
+    @Volatile
+    private var flashShapeModSlotId: Int = -1
+    @Volatile
+    private var flashShapeModStartNs: Long = 0L
+    @Volatile
+    private var flashSq1Active: Boolean = false
+    @Volatile
+    private var flashSq1IsTop: Boolean = true
+    @Volatile
+    private var flashSq1Slot: Int = -1
+    @Volatile
+    private var flashSq1StartNs: Long = 0L
+    private val flashColorScratch = FloatArray(3)
+    private val ghostCyanColor = floatArrayOf(0.22f, 0.74f, 0.97f)
 
     private val projMatrix = FloatArray(16)
     private val viewMatrix = FloatArray(16)
@@ -800,6 +835,42 @@ class CubeRenderer : GLSurfaceView.Renderer {
             }
             cancelHandTwist()
         }
+    }
+
+    fun setMirrorThicknessPreviewGrid(grid: List<CubeColor?>?) {
+        mirrorThicknessPreviewGrid = grid
+    }
+
+    fun setSquare1PartialPreview(preview: Square1PartialPreview?) {
+        square1PartialPreview = preview
+    }
+
+    fun flashShapeModSlot(slot: Int) {
+        flashShapeModSlotId = slot
+        flashShapeModStartNs = SystemClock.elapsedRealtimeNanos()
+    }
+
+    fun flashSquare1Slot(isTop: Boolean, slotStart: Int = -1) {
+        flashSq1IsTop = isTop
+        flashSq1Slot = slotStart
+        flashSq1StartNs = SystemClock.elapsedRealtimeNanos()
+        flashSq1Active = true
+    }
+
+    private fun computeFlashPulse(startNs: Long, nowNs: Long): Float {
+        val elapsedMs = (nowNs - startNs) / 1_000_000f
+        if (elapsedMs < 0f || elapsedMs > 560f) return 0f
+        val p1 = if (elapsedMs <= 260f) sin((elapsedMs / 260f) * PI.toFloat()) else 0f
+        val p2 = if (elapsedMs in 240f..560f) sin(((elapsedMs - 240f) / 320f) * PI.toFloat()) * 0.78f else 0f
+        return maxOf(p1, p2).coerceIn(0f, 1f)
+    }
+
+    private fun blendColor(base: FloatArray, tr: Float, tg: Float, tb: Float, t: Float): FloatArray {
+        val ct = t.coerceIn(0f, 1f)
+        flashColorScratch[0] = base[0] + (tr - base[0]) * ct
+        flashColorScratch[1] = base[1] + (tg - base[1]) * ct
+        flashColorScratch[2] = base[2] + (tb - base[2]) * ct
+        return flashColorScratch
     }
 
     fun setShapeModStaticState(state: SuperCube3x3State) {
@@ -1529,6 +1600,8 @@ class CubeRenderer : GLSurfaceView.Renderer {
         square1Meshes = null
         mirrorPieces = null
         mastermorphixPieces = null
+        mirrorGridPieces = null
+        lastBuiltMirrorGrid = null
         shapeModCoreMesh = null
         mastermorphixCoreMesh = null
         startTimeNs = SystemClock.elapsedRealtimeNanos()
@@ -1982,6 +2055,29 @@ class CubeRenderer : GLSurfaceView.Renderer {
         }
         drawMesh(activeCore, cubeTransform, coreColor, 1f, 18f, 0.08f, false)
 
+        val previewGrid = if (isMirror && animMove == null && liveMiddleAxis < 0) mirrorThicknessPreviewGrid else null
+        if (previewGrid != null) {
+            if (previewGrid != lastBuiltMirrorGrid || mirrorGridPieces == null) {
+                mirrorGridPieces = ShapeModMeshBuilder.buildMirrorPiecesFromGrid(previewGrid)
+                lastBuiltMirrorGrid = previewGrid
+            }
+            val gridPieces = mirrorGridPieces ?: return
+            for (ix in 0..2) {
+                for (iy in 0..2) {
+                    for (iz in 0..2) {
+                        if (ix == 1 && iy == 1 && iz == 1) continue
+                        val slot = SuperCube3x3State.slotOf(ix, iy, iz)
+                        val piece = gridPieces[slot] ?: continue
+                        drawMesh(piece.bodyMesh, cubeTransform, bodyColor, 1f, 42f, 0.28f, false)
+                        for ((rgb, sm) in piece.stickers) {
+                            drawMesh(sm, cubeTransform, rgb, 1f, 128f, 0.85f, false)
+                        }
+                    }
+                }
+            }
+            return
+        }
+
         if (animMove != null) {
             Matrix.setIdentityM(layerRotMatrix, 0)
             val (ax, ay, az) = rotationAxis(animMove!!.face)
@@ -1999,6 +2095,11 @@ class CubeRenderer : GLSurfaceView.Renderer {
         }
         val stickerShine = if (isMirror) 128f else 92f
         val stickerSpec = if (isMirror) 0.85f else 0.50f
+        val activeFlashSlot = flashShapeModSlotId
+        val flashPulse = if (activeFlashSlot >= 0) computeFlashPulse(flashShapeModStartNs, nowNs) else 0f
+        if (activeFlashSlot >= 0 && flashPulse <= 0f && (nowNs - flashShapeModStartNs) > 600_000_000L) {
+            flashShapeModSlotId = -1
+        }
 
         for (ix in 0..2) {
             for (iy in 0..2) {
@@ -2020,9 +2121,21 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     } else {
                         Matrix.multiplyMM(modelMatrix, 0, cubeTransform, 0, rotM, 0)
                     }
-                    drawMesh(piece.bodyMesh, modelMatrix, bodyColor, 1f, 42f, 0.28f, false)
-                    for ((rgb, sm) in piece.stickers) {
-                        drawMesh(sm, modelMatrix, rgb, 1f, stickerShine, stickerSpec, false)
+                    val isFlashing = slot == activeFlashSlot && flashPulse > 0.01f
+                    if (isFlashing) {
+                        val pop = 1f + 0.045f * flashPulse
+                        Matrix.scaleM(modelMatrix, 0, pop, pop, pop)
+                        val bodyRgb = blendColor(bodyColor, 0.22f, 0.74f, 0.97f, flashPulse * 0.85f)
+                        drawMesh(piece.bodyMesh, modelMatrix, bodyRgb, 1f, 42f, 0.28f, flashPulse > 0.55f)
+                        for ((rgb, sm) in piece.stickers) {
+                            val sRgb = blendColor(rgb, 0.62f, 0.92f, 1.0f, flashPulse * 0.75f)
+                            drawMesh(sm, modelMatrix, sRgb, 1f, stickerShine, stickerSpec, flashPulse > 0.45f)
+                        }
+                    } else {
+                        drawMesh(piece.bodyMesh, modelMatrix, bodyColor, 1f, 42f, 0.28f, false)
+                        for ((rgb, sm) in piece.stickers) {
+                            drawMesh(sm, modelMatrix, rgb, 1f, stickerShine, stickerSpec, false)
+                        }
                     }
                 }
             }
@@ -2130,6 +2243,12 @@ class CubeRenderer : GLSurfaceView.Renderer {
             Matrix.rotateM(sq1SliceRot, 0, sliceAngleDeg, sliceAxis[0], sliceAxis[1], sliceAxis[2])
         }
 
+        val sq1FlashActiveNow = flashSq1Active
+        val sq1FlashPulse = if (sq1FlashActiveNow) computeFlashPulse(flashSq1StartNs, nowNs) else 0f
+        if (sq1FlashActiveNow && sq1FlashPulse <= 0f && (nowNs - flashSq1StartNs) > 600_000_000L) {
+            flashSq1Active = false
+        }
+
         fun drawSq1Piece(pid: Int, startSlot: Int, isTop: Boolean) {
             val info = Square1State.PIECES[pid]
             val centerAngDeg = Square1MeshBuilder.slotStartAngleDeg(startSlot) + if (info.isCorner) 30f else 15f
@@ -2163,26 +2282,62 @@ class CubeRenderer : GLSurfaceView.Renderer {
                 }
             }
 
+            val isFlashing = sq1FlashPulse > 0.01f && flashSq1IsTop == isTop &&
+                (flashSq1Slot < 0 || flashSq1Slot == startSlot)
+            if (isFlashing) {
+                val pop = 1f + 0.04f * sq1FlashPulse
+                Matrix.scaleM(modelMatrix, 0, pop, pop, pop)
+            }
+            val bRgb = if (isFlashing) blendColor(bodyColor, 0.22f, 0.74f, 0.97f, sq1FlashPulse * 0.85f) else bodyColor
+            val unlitFlash = isFlashing && sq1FlashPulse > 0.45f
+
             if (info.isCorner) {
                 val cm = meshes.corner
-                drawMesh(cm.body, modelMatrix, bodyColor, 1f, 42f, 0.28f, false)
-                drawMesh(cm.capSticker, modelMatrix, info.capColor.glRgb, 1f, 90f, 0.50f, false)
-                drawMesh(cm.leftOuterSticker, modelMatrix, info.meshLeftColor.glRgb, 1f, 90f, 0.50f, false)
-                drawMesh(cm.rightOuterSticker, modelMatrix, (info.meshRightColor ?: info.meshLeftColor).glRgb, 1f, 90f, 0.50f, false)
+                drawMesh(cm.body, modelMatrix, bRgb, 1f, 42f, 0.28f, isFlashing && sq1FlashPulse > 0.55f)
+                val capC = if (isFlashing) blendColor(info.capColor.glRgb, 0.62f, 0.92f, 1.0f, sq1FlashPulse * 0.75f) else info.capColor.glRgb
+                drawMesh(cm.capSticker, modelMatrix, capC, 1f, 90f, 0.50f, unlitFlash)
+                val leftC = if (isFlashing) blendColor(info.meshLeftColor.glRgb, 0.62f, 0.92f, 1.0f, sq1FlashPulse * 0.75f) else info.meshLeftColor.glRgb
+                drawMesh(cm.leftOuterSticker, modelMatrix, leftC, 1f, 90f, 0.50f, unlitFlash)
+                val baseRight = (info.meshRightColor ?: info.meshLeftColor).glRgb
+                val rightC = if (isFlashing) blendColor(baseRight, 0.62f, 0.92f, 1.0f, sq1FlashPulse * 0.75f) else baseRight
+                drawMesh(cm.rightOuterSticker, modelMatrix, rightC, 1f, 90f, 0.50f, unlitFlash)
             } else {
                 val em = meshes.edge
-                drawMesh(em.body, modelMatrix, bodyColor, 1f, 42f, 0.28f, false)
-                drawMesh(em.capSticker, modelMatrix, info.capColor.glRgb, 1f, 90f, 0.50f, false)
-                drawMesh(em.outerSticker, modelMatrix, info.meshLeftColor.glRgb, 1f, 90f, 0.50f, false)
+                drawMesh(em.body, modelMatrix, bRgb, 1f, 42f, 0.28f, isFlashing && sq1FlashPulse > 0.55f)
+                val capC = if (isFlashing) blendColor(info.capColor.glRgb, 0.62f, 0.92f, 1.0f, sq1FlashPulse * 0.75f) else info.capColor.glRgb
+                drawMesh(em.capSticker, modelMatrix, capC, 1f, 90f, 0.50f, unlitFlash)
+                val outC = if (isFlashing) blendColor(info.meshLeftColor.glRgb, 0.62f, 0.92f, 1.0f, sq1FlashPulse * 0.75f) else info.meshLeftColor.glRgb
+                drawMesh(em.outerSticker, modelMatrix, outC, 1f, 90f, 0.50f, unlitFlash)
             }
         }
 
+        val partial = if (animMove == null && liveTwistSq1 == null) square1PartialPreview else null
+        val topPairs = partial?.topPairs ?: renderState.layerPieces(isTop = true)
+        val botPairs = partial?.bottomPairs ?: renderState.layerPieces(isTop = false)
+        val eqFlipped = partial?.equatorFlipped ?: renderState.equatorFlipped
+
         // Draw U and D layer pieces
-        for ((pid, slot) in renderState.layerPieces(isTop = true)) {
+        for ((pid, slot) in topPairs) {
             drawSq1Piece(pid, slot, isTop = true)
         }
-        for ((pid, slot) in renderState.layerPieces(isTop = false)) {
+        for ((pid, slot) in botPairs) {
             drawSq1Piece(pid, slot, isTop = false)
+        }
+
+        // Draw pulsing translucent cyan ghost wedge at next unfilled slot during partial piece assembly
+        if (partial != null && partial.nextSlotIndex in 0..11) {
+            val ghostAngDeg = Square1MeshBuilder.slotStartAngleDeg(partial.nextSlotIndex) + 15f
+            Matrix.setIdentityM(sq1PieceLocal, 0)
+            Matrix.rotateM(sq1PieceLocal, 0, ghostAngDeg, 0f, 1f, 0f)
+            if (!partial.nextSlotIsTop) {
+                Matrix.rotateM(sq1PieceLocal, 0, 180f, 0f, 0f, 1f)
+            }
+            Matrix.multiplyMM(modelMatrix, 0, cubeTransform, 0, sq1PieceLocal, 0)
+            val pulseSec = (nowNs - startTimeNs) / 1_000_000_000f
+            val ghostAlpha = 0.32f + 0.22f * sin(pulseSec * 4.5f)
+            GLES20.glDepthMask(false)
+            drawMesh(meshes.edge.body, modelMatrix, ghostCyanColor, ghostAlpha, 1f, 0f, true)
+            GLES20.glDepthMask(true)
         }
 
         // Draw Equator left (fixed) & right (flips 180° around slice axis)
@@ -2191,7 +2346,7 @@ class CubeRenderer : GLSurfaceView.Renderer {
             drawMesh(sm, cubeTransform, col.glRgb, 1f, 90f, 0.50f, false)
         }
 
-        val eqRightAngle = (if (renderState.equatorFlipped) 180f else 0f) + sliceAngleDeg
+        val eqRightAngle = (if (eqFlipped) 180f else 0f) + sliceAngleDeg
         Matrix.setIdentityM(sq1LayerRot, 0)
         if (eqRightAngle != 0f) {
             Matrix.rotateM(sq1LayerRot, 0, eqRightAngle, sliceAxis[0], sliceAxis[1], sliceAxis[2])
@@ -3027,16 +3182,16 @@ class CubeRenderer : GLSurfaceView.Renderer {
                 val arcPullback = (zoomedDist * 0.34f) * sin(PI.toFloat() * progress)
                 camDist = zoomedDist + arcPullback
 
-                if (!faceTransitionFadeOutFired && (progress >= 0.82f || remainingDeg <= 14f)) {
-                    faceTransitionFadeOutFired = true
-                    fadeOutCb = faceTransitionFadeOutCb
-                    faceTransitionFadeOutCb = null
-                }
                 if (remainingDeg <= stepDeg || remainingDeg < 0.08f) {
                     faceTransitionActive = false
                     faceTransitionAngSpeed = 0f
                     camDist = zoomedDist
                     System.arraycopy(faceTransitionTargetQuat, 0, rotQuat, 0, 4)
+                    if (!faceTransitionFadeOutFired) {
+                        faceTransitionFadeOutFired = true
+                        fadeOutCb = faceTransitionFadeOutCb
+                        faceTransitionFadeOutCb = null
+                    }
                     finishedCb = faceTransitionCallback
                     faceTransitionCallback = null
                 } else {
@@ -3060,11 +3215,6 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     camDist = scanDiveStartDist + (targetDist - scanDiveStartDist) * progress
                     currentCenterX = scanDiveStartCenterX + (0.50f - scanDiveStartCenterX) * progress
                     currentCenterY = scanDiveStartCenterY + (0.48f - scanDiveStartCenterY) * progress
-                    if (!scanDiveHandOffFired && (progress >= 0.84f || remainingDeg <= 12f)) {
-                        scanDiveHandOffFired = true
-                        finishedCb = scanDiveCallback
-                        scanDiveCallback = null
-                    }
                     if (remainingDeg <= stepDeg || remainingDeg < 0.08f) {
                         scanDiveActive = false
                         scanDiveAngSpeed = 0f
@@ -3093,11 +3243,6 @@ class CubeRenderer : GLSurfaceView.Renderer {
                     camDist = scanDiveStartDist + (targetDist - scanDiveStartDist) * p
                     currentCenterX = scanDiveStartCenterX + (0.50f - scanDiveStartCenterX) * p
                     currentCenterY = scanDiveStartCenterY + (0.48f - scanDiveStartCenterY) * p
-                    if (!scanDiveHandOffFired && p >= 0.84f) {
-                        scanDiveHandOffFired = true
-                        finishedCb = scanDiveCallback
-                        scanDiveCallback = null
-                    }
                     if (p >= 1f) {
                         scanDiveActive = false
                         scanDiveEase = 1f

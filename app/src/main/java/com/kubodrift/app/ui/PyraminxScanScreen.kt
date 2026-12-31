@@ -1,9 +1,7 @@
 package com.kubodrift.app.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.util.Log
+import com.kubodrift.app.i18n.featureStringsFor
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -138,19 +136,8 @@ private fun PyraminxScanScreenContent(
     val triFraction = if (isTabletLandscape) 0.64f else 0.72f
     val triCenterY = if (isTabletLandscape) 0.50f else 0.48f
 
-    var hasPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted -> hasPermission = granted }
-
-    LaunchedEffect(Unit) {
-        if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
-    }
+    val permState = rememberCameraPermissionState()
+    val hasPermission = permState.hasPermission
 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
@@ -185,13 +172,15 @@ private fun PyraminxScanScreenContent(
     }
 
     val activeFace = uiState.pyraminxActiveScanFace
+    val fs = remember(strings.language) { featureStringsFor(strings.language) }
+    var cameraInitFailed by remember { mutableStateOf(false) }
     val scanOrder = PyraminxFace.SCAN_ORDER
     val transitionGlController = rememberCubeGlController()
     var isTransitioning by remember { mutableStateOf(false) }
     var showTransitionCube by remember { mutableStateOf(false) }
     val transitionCubeAlpha by animateFloatAsState(
         targetValue = if (showTransitionCube) 1f else 0f,
-        animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (showTransitionCube) 240 else 280, easing = FastOutSlowInEasing),
         label = "PyraFaceTransitionAlpha"
     )
 
@@ -321,36 +310,36 @@ private fun PyraminxScanScreenContent(
                     }
                     val providerFuture = ProcessCameraProvider.getInstance(ctx)
                     providerFuture.addListener({
-                        val provider = providerFuture.get()
-                        val preview = Preview.Builder().build().also {
-                            it.setSurfaceProvider(previewView.surfaceProvider)
-                        }
-                        val analysis = ImageAnalysis.Builder()
-                            .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
-                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                            .build()
-                            .also { ia ->
-                                ia.setAnalyzer(analysisExecutor) { image ->
-                                    try {
-                                        val sampled = YuvGridSampler.samplePyraminxFace(
-                                            image = image,
-                                            viewWidth = viewSize.width.toFloat(),
-                                            viewHeight = viewSize.height.toFloat(),
-                                            triSizeFractionOfMinDim = triFraction,
-                                            triCenterYFraction = triCenterY
-                                        )
-                                        if (sampled != null) {
-                                            latestLabRef.set(sampled)
-                                            livePreviewColors = sampled.map {
-                                                ColorClassifier.classifySinglePyraminxSticker(it, uiState.scanColorProfile)
+                        try {
+                            val provider = providerFuture.get()
+                            val preview = Preview.Builder().build().also {
+                                it.setSurfaceProvider(previewView.surfaceProvider)
+                            }
+                            val analysis = ImageAnalysis.Builder()
+                                .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_YUV_420_888)
+                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                .build()
+                                .also { ia ->
+                                    ia.setAnalyzer(analysisExecutor) { image ->
+                                        try {
+                                            val sampled = YuvGridSampler.samplePyraminxFace(
+                                                image = image,
+                                                viewWidth = viewSize.width.toFloat(),
+                                                viewHeight = viewSize.height.toFloat(),
+                                                triSizeFractionOfMinDim = triFraction,
+                                                triCenterYFraction = triCenterY
+                                            )
+                                            if (sampled != null) {
+                                                latestLabRef.set(sampled)
+                                                livePreviewColors = sampled.map {
+                                                    ColorClassifier.classifySinglePyraminxSticker(it, uiState.scanColorProfile)
+                                                }
                                             }
+                                        } finally {
+                                            image.close()
                                         }
-                                    } finally {
-                                        image.close()
                                     }
                                 }
-                            }
-                        try {
                             provider.unbindAll()
                             camera = provider.bindToLifecycle(
                                 lifecycleOwner,
@@ -358,7 +347,10 @@ private fun PyraminxScanScreenContent(
                                 preview,
                                 analysis
                             )
-                        } catch (_: Exception) {
+                            cameraInitFailed = false
+                        } catch (e: Exception) {
+                            Log.e("PyraminxScanScreen", "Camera bind failed", e)
+                            cameraInitFailed = true
                         }
                     }, ContextCompat.getMainExecutor(ctx))
                     previewView
@@ -486,35 +478,12 @@ private fun PyraminxScanScreenContent(
                 Box(modifier = Modifier.fillMaxSize().background(Color.White.copy(alpha = flashAlpha)))
             }
         } else {
-            Column(
-                modifier = Modifier
-                    .align(Alignment.Center)
-                    .padding(horizontal = 32.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Icon(Icons.Rounded.CameraAlt, null, tint = CubeColors.AccentCyan, modifier = Modifier.size(48.dp))
-                Spacer(modifier = Modifier.height(14.dp))
-                Text(strings.scanPermTitle, fontSize = 18.sp, fontWeight = FontWeight.Bold, color = CubeColors.TextPrimary)
-                Spacer(modifier = Modifier.height(8.dp))
-                Text(strings.scanPermBody, fontSize = 13.sp, color = CubeColors.TextSecondary, textAlign = TextAlign.Center)
-                Spacer(modifier = Modifier.height(20.dp))
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(Brush.horizontalGradient(listOf(CubeColors.AccentCyan, CubeColors.AccentIndigo)))
-                        .clickable { permissionLauncher.launch(Manifest.permission.CAMERA) }
-                        .padding(horizontal = 24.dp, vertical = 12.dp)
-                ) {
-                    Text(strings.grantCamera, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = Color.White)
-                }
-                Spacer(modifier = Modifier.height(12.dp))
-                Text(
-                    strings.switchToManual,
-                    fontSize = 13.sp,
-                    color = CubeColors.AccentCyan,
-                    modifier = Modifier.clickable(onClick = onOpenManualEdit).padding(8.dp)
-                )
-            }
+            CameraPermissionPrompt(
+                isPermanentlyDenied = permState.isPermanentlyDenied,
+                onRequestOrOpenSettings = permState.requestOrOpenSettings,
+                onOpenManualEdit = onOpenManualEdit,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
         val guidanceCard: @Composable () -> Unit = {
@@ -684,6 +653,15 @@ private fun PyraminxScanScreenContent(
                     color = if (autoCaptureEnabled) CubeColors.TextMuted else Color.White
                 )
             }
+        }
+
+        if (hasPermission && cameraInitFailed && !isTransitioning) {
+            CameraInitErrorOverlay(
+                message = fs.scanCameraInitFailed,
+                manualLabel = strings.manualInput,
+                onOpenManualEdit = onOpenManualEdit,
+                modifier = Modifier.align(Alignment.Center)
+            )
         }
 
         // Top HUD bar

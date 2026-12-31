@@ -25,6 +25,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.kubodrift.app.cube.CubeColor
 import com.kubodrift.app.cube.CubeFace
 import com.kubodrift.app.cube.CubeState
 import com.kubodrift.app.megaminx.MegaminxFace
@@ -44,6 +45,14 @@ class CubeGlController(val renderer: CubeRenderer) {
 
     fun ackHandTwistCommit() {
         renderer.ackHandTwistCommit()
+    }
+
+    fun flashShapeModSlot(slot: Int) {
+        renderer.flashShapeModSlot(slot)
+    }
+
+    fun flashSquare1Slot(isTop: Boolean, slotStart: Int = -1) {
+        renderer.flashSquare1Slot(isTop, slotStart)
     }
 
     fun startScanDive(
@@ -153,6 +162,8 @@ fun Cube3DView(
     shapeModState: SuperCube3x3State = SuperCube3x3State.SOLVED,
     shapeModAnimationRequest: ShapeModMoveAnimationRequest? = null,
     shapeModMoveQueueRequest: ShapeModMoveQueueRequest? = null,
+    mirrorThicknessPreviewGrid: List<CubeColor?>? = null,
+    square1PartialPreview: Square1PartialPreview? = null,
     handTwistEnabled: Boolean = false,
     onHandTwistCommitted: (HandTwistCommit) -> Unit = {}
 ) {
@@ -197,6 +208,8 @@ fun Cube3DView(
             controller.renderer.setRenderModeSquare1(isSquare1)
             controller.renderer.setRenderModeMirror(isMirrorCube)
             controller.renderer.setRenderModeMastermorphix(isMastermorphix)
+            controller.renderer.setMirrorThicknessPreviewGrid(mirrorThicknessPreviewGrid)
+            controller.renderer.setSquare1PartialPreview(square1PartialPreview)
             controller.renderer.setFraming(
                 scaleMultiplier = framingScale,
                 centerYFraction = verticalCenterFraction,

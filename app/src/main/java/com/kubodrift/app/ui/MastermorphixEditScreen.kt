@@ -417,6 +417,14 @@ fun MastermorphixEditScreen(
                         .clickable {
                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             modeTab = idx
+                            if (idx == 1) {
+                                val flashSlot = when (pieceSubTab) {
+                                    0 -> selectedCornerSlot
+                                    1 -> selectedEdgeSlot
+                                    else -> SuperCube3x3State.centerSlot(MORPH_FACE_META[0].face)
+                                }
+                                glController.flashShapeModSlot(flashSlot)
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -671,6 +679,12 @@ fun MastermorphixEditScreen(
                                     .clickable {
                                         if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         pieceSubTab = idx
+                                        val flashSlot = when (idx) {
+                                            0 -> selectedCornerSlot
+                                            1 -> selectedEdgeSlot
+                                            else -> SuperCube3x3State.centerSlot(MORPH_FACE_META[0].face)
+                                        }
+                                        glController.flashShapeModSlot(flashSlot)
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
@@ -726,6 +740,7 @@ fun MastermorphixEditScreen(
                                                     .clickable {
                                                         if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         selectedCornerSlot = meta.slot
+                                                        glController.flashShapeModSlot(meta.slot)
                                                     }
                                                     .padding(vertical = 5.dp, horizontal = 2.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -878,6 +893,7 @@ fun MastermorphixEditScreen(
                                                     .clickable {
                                                         if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         selectedEdgeSlot = meta.slot
+                                                        glController.flashShapeModSlot(meta.slot)
                                                     }
                                                     .padding(vertical = 5.dp, horizontal = 2.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally
@@ -1065,6 +1081,7 @@ fun MastermorphixEditScreen(
                                                     .clickable {
                                                         if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                         onRotateCenter(meta.face)
+                                                        glController.flashShapeModSlot(SuperCube3x3State.centerSlot(meta.face))
                                                     }
                                                     .padding(vertical = 10.dp),
                                                 horizontalAlignment = Alignment.CenterHorizontally,

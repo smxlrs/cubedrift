@@ -75,6 +75,7 @@ import androidx.compose.ui.unit.sp
 import com.kubodrift.app.cube.CubeState
 import com.kubodrift.app.gl.Cube3DView
 import com.kubodrift.app.gl.Square1MoveAnimationRequest
+import com.kubodrift.app.gl.Square1PartialPreview
 import com.kubodrift.app.gl.rememberCubeGlController
 import com.kubodrift.app.i18n.AppLanguage
 import com.kubodrift.app.i18n.LocalAppStrings
@@ -107,6 +108,7 @@ fun Square1EditScreen(
     onSlice: () -> Unit,
     onUndoMove: () -> Unit,
     onToggleEquator: () -> Unit,
+    onClearActiveLayer: (Boolean) -> Unit = {},
     onClearAll: () -> Unit,
     onReset: () -> Unit,
     onSolve: () -> Unit
@@ -131,9 +133,30 @@ fun Square1EditScreen(
     val botUsed = botList.sumOf { Square1State.PIECES[it].width }
     val placedSet = (topList + botList).toSet()
     val activeTop = uiState.square1EditActiveLayerTop
-    val activeRemaining = 12 - (if (activeTop) topUsed else botUsed)
+    val activeUsed = if (activeTop) topUsed else botUsed
+    val activeRemaining = 12 - activeUsed
+    val activeOffset = if (activeTop) uiState.square1EditTopOffset else uiState.square1EditBottomOffset
     val layersComplete = topUsed == 12 && botUsed == 12 && uiState.square1EditState.validatePieces() == null
     val canSliceNow = layersComplete && uiState.square1EditState.canSlice()
+
+    val topPairs = remember(layersComplete, uiState.square1EditState, topList, uiState.square1EditTopOffset) {
+        if (layersComplete) uiState.square1EditState.layerPieces(isTop = true)
+        else Square1State.computeLayerPairs(topList, uiState.square1EditTopOffset)
+    }
+    val botPairs = remember(layersComplete, uiState.square1EditState, botList, uiState.square1EditBottomOffset) {
+        if (layersComplete) uiState.square1EditState.layerPieces(isTop = false)
+        else Square1State.computeLayerPairs(botList, uiState.square1EditBottomOffset)
+    }
+    val nextSlotIndex = if (activeUsed < 12) (activeOffset + activeUsed) % 12 else -1
+    val partialPreview = if (modeTab == 1) {
+        Square1PartialPreview(
+            topPairs = topPairs,
+            bottomPairs = botPairs,
+            equatorFlipped = uiState.square1EditEquatorFlipped,
+            nextSlotIsTop = activeTop,
+            nextSlotIndex = nextSlotIndex
+        )
+    } else null
 
     fun triggerMove(move: Square1Move, action: () -> Unit) {
         if (!layersComplete) return
@@ -261,6 +284,9 @@ fun Square1EditScreen(
                         .clickable {
                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             modeTab = idx
+                            if (idx == 1) {
+                                glController.flashSquare1Slot(activeTop, -1)
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -336,86 +362,88 @@ fun Square1EditScreen(
             }
         }
 
-        if (modeTab == 0) {
-            // ---- Tab 0: Intuitive Live 3D Turn Mode ----
-            val previewPane: @Composable (Modifier) -> Unit = { mod ->
-                val shape = RoundedCornerShape(24.dp)
-                Column(
-                    modifier = mod
-                        .clip(shape)
-                        .background(CubeColors.SurfaceCard)
-                        .border(1.dp, CubeColors.BorderHairline, shape)
-                ) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                        Cube3DView(
-                            state = CubeState.SOLVED,
-                            animationRequest = null,
-                            controller = glController,
-                            onAnimationFinished = { id -> if (localAnim?.id == id) localAnim = null },
-                            framingScale = 1.34f,
-                            verticalCenterFraction = 0.50f,
-                            horizontalCenterFraction = 0.50f,
-                            immediateFraming = true,
-                            isLightMode = !isDark,
-                            isSquare1 = true,
-                            square1State = uiState.square1EditState,
-                            square1AnimationRequest = localAnim,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        // Recenter pill
-                        Row(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(10.dp)
-                                .height(30.dp)
-                                .clip(RoundedCornerShape(15.dp))
-                                .background(CubeColors.SurfaceGlass)
-                                .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(15.dp))
-                                .clickable { glController.resetCamera() }
-                                .padding(horizontal = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.ViewInAr,
-                                contentDescription = strings.recenter,
-                                tint = CubeColors.TextSecondary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = strings.recenter,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = CubeColors.TextSecondary
-                            )
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(CubeColors.BorderHairline)
+        val previewPane: @Composable (Modifier) -> Unit = { mod ->
+            val shape = RoundedCornerShape(24.dp)
+            Column(
+                modifier = mod
+                    .clip(shape)
+                    .background(CubeColors.SurfaceCard)
+                    .border(1.dp, CubeColors.BorderHairline, shape)
+            ) {
+                Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                    Cube3DView(
+                        state = CubeState.SOLVED,
+                        animationRequest = null,
+                        controller = glController,
+                        onAnimationFinished = { id -> if (localAnim?.id == id) localAnim = null },
+                        framingScale = if (modeTab == 1) 1.24f else 1.34f,
+                        verticalCenterFraction = 0.50f,
+                        horizontalCenterFraction = 0.50f,
+                        immediateFraming = true,
+                        isLightMode = !isDark,
+                        isSquare1 = true,
+                        square1State = uiState.square1EditState,
+                        square1AnimationRequest = localAnim,
+                        square1PartialPreview = partialPreview,
+                        modifier = Modifier.fillMaxSize()
                     )
-                    // 1-line orientation guide footer (non-overlapping)
-                    Box(
+                    // Recenter pill
+                    Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .background(CubeColors.SurfaceCard)
-                            .padding(horizontal = 12.dp, vertical = 6.dp),
-                        contentAlignment = Alignment.Center
+                            .align(Alignment.TopEnd)
+                            .padding(10.dp)
+                            .height(28.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(CubeColors.SurfaceGlass)
+                            .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(14.dp))
+                            .clickable { glController.resetCamera() }
+                            .padding(horizontal = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ViewInAr,
+                            contentDescription = strings.recenter,
+                            tint = CubeColors.TextSecondary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = fs.editSq1HintTurns,
-                            fontSize = 11.sp,
-                            color = CubeColors.TextSecondary,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            text = strings.recenter,
+                            fontSize = 10.5.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = CubeColors.TextSecondary
                         )
                     }
                 }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(CubeColors.BorderHairline)
+                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(CubeColors.SurfaceCard)
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (modeTab == 1) {
+                            if (isZh) "点下方块放入青色虚影位，可随时拖动 3D 核对形状" else "Tap pieces below to fill the cyan ghost slot; drag 3D to check"
+                        } else fs.editSq1HintTurns,
+                        fontSize = 10.5.sp,
+                        color = CubeColors.TextSecondary,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
+        }
 
+        if (modeTab == 0) {
+            // ---- Tab 0: Intuitive Live 3D Turn Mode ----
             val turnsPad: @Composable () -> Unit = {
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     // Compact recent move history strip
@@ -545,135 +573,189 @@ fun Square1EditScreen(
                 turnsPad()
             }
         } else {
-            // ---- Tab 1: Explicit Piece Assembly Disks ----
-            val topLayerStarts = if (layersComplete) uiState.square1EditState.layerPieces(isTop = true) else null
-            val botLayerStarts = if (layersComplete) uiState.square1EditState.layerPieces(isTop = false) else null
-            val botDiskLabel = if (isZh) "底层 D（俯视透视）· $botUsed/12" else "Bottom D (top-down) · $botUsed/12"
+            // ---- Tab 1: Intuitive Live 3D + Single Active Layer Disk ----
+            val activeList = if (activeTop) topList else botList
+            val activePairs = if (activeTop) topPairs else botPairs
 
-            val disksSection: @Composable (Modifier) -> Unit = { mod ->
-                Column(modifier = mod, verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text(
-                        text = if (isZh) "青点为起点(+15°)，按逆时针排列；点已放块可拆下" else "Cyan dot = start (+15°), CCW order; tap placed piece to remove",
-                        fontSize = 10.5.sp,
-                        color = CubeColors.TextSecondary,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Square1LayerDisk(
-                                label = "${fs.editSq1TopLayer} · $topUsed/12",
-                                pieces = topList,
-                                pieceStarts = topLayerStarts,
-                                isTop = true,
-                                isZh = isZh,
-                                isActive = activeTop,
-                                onSelectDisk = { onSelectActiveLayer(true) },
-                                onTapPiece = { idx ->
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRemovePiece(true, idx)
-                                },
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Sq1MicroRotateButton(
-                                    label = "↺ -30°",
-                                    enabled = layersComplete,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateLayer(true, -1)
-                                }
-                                Sq1MicroRotateButton(
-                                    label = "↻ +30°",
-                                    enabled = layersComplete,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateLayer(true, 1)
-                                }
-                            }
-                        }
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                            Square1LayerDisk(
-                                label = botDiskLabel,
-                                pieces = botList,
-                                pieceStarts = botLayerStarts,
-                                isTop = false,
-                                isZh = isZh,
-                                isActive = !activeTop,
-                                onSelectDisk = { onSelectActiveLayer(false) },
-                                onTapPiece = { idx ->
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRemovePiece(false, idx)
-                                },
-                                modifier = Modifier.fillMaxWidth().aspectRatio(1f)
-                            )
-                            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                Sq1MicroRotateButton(
-                                    label = "↺ -30°",
-                                    enabled = layersComplete,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateLayer(false, -1)
-                                }
-                                Sq1MicroRotateButton(
-                                    label = "↻ +30°",
-                                    enabled = layersComplete,
-                                    modifier = Modifier.weight(1f)
-                                ) {
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onRotateLayer(false, 1)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            val pieceControlsSection: @Composable () -> Unit = {
+            val assemblyControls: @Composable () -> Unit = {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    // Explicit Equator status toggle pill
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    // Active Layer Card: layer switcher + single large disk + quick controls
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(CubeColors.SurfaceCard)
+                            .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(18.dp))
+                            .padding(9.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        // Top U / Bottom D switcher capsule
                         Row(
                             modifier = Modifier
-                                .weight(1f)
+                                .fillMaxWidth()
                                 .height(34.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber.copy(alpha = 0.2f) else CubeColors.SurfaceCard)
-                                .border(
-                                    1.dp,
-                                    if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber else CubeColors.BorderHairline,
-                                    RoundedCornerShape(12.dp)
-                                )
-                                .clickable {
-                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    onToggleEquator()
-                                }
-                                .padding(horizontal = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
+                                .background(CubeColors.SurfaceElevated)
+                                .border(1.dp, CubeColors.BorderHairline, RoundedCornerShape(12.dp))
+                                .padding(3.dp)
                         ) {
-                            Text(
-                                text = "${fs.editSq1Equator}: ${if (uiState.square1EditEquatorFlipped) fs.editSq1EquatorFlipped else fs.editSq1EquatorNormal}",
-                                fontSize = 11.5.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber else CubeColors.TextPrimary
+                            listOf(
+                                Triple(true, "${fs.editSq1TopLayer} · $topUsed/12", topUsed == 12),
+                                Triple(false, "${fs.editSq1BotLayer} · $botUsed/12", botUsed == 12)
+                            ).forEach { (isTopTab, title, isDone) ->
+                                val selected = activeTop == isTopTab
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (selected) CubeColors.AccentCyan.copy(alpha = 0.2f) else Color.Transparent)
+                                        .border(
+                                            if (selected) 1.dp else 0.dp,
+                                            if (selected) CubeColors.AccentCyan else Color.Transparent,
+                                            RoundedCornerShape(9.dp)
+                                        )
+                                        .clickable {
+                                            if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectActiveLayer(isTopTab)
+                                            glController.flashSquare1Slot(isTopTab, -1)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Text(
+                                        text = if (isDone) "$title ✓" else title,
+                                        fontSize = 11.5.sp,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) CubeColors.AccentCyan else CubeColors.TextSecondary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Square1LayerDisk(
+                                label = if (activeTop) {
+                                    if (isZh) "顶层 U（俯视）" else "Top U (top-down)"
+                                } else {
+                                    if (isZh) "底层 D（底面翻看）" else "Bottom D (flipped up)"
+                                },
+                                pieces = activeList,
+                                pieceStarts = activePairs,
+                                nextSlotIndex = nextSlotIndex,
+                                isTop = activeTop,
+                                isZh = isZh,
+                                isActive = true,
+                                onSelectDisk = { glController.flashSquare1Slot(activeTop, -1) },
+                                onTapPiece = { idx ->
+                                    if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onRemovePiece(activeTop, idx)
+                                },
+                                modifier = Modifier.size(154.dp)
                             )
+
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(CubeColors.SurfaceElevated)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (activeRemaining == 0) {
+                                            if (isZh) "本层已满 · 点块可拆下" else "Layer full · tap piece to remove"
+                                        } else {
+                                            if (isZh) "剩余 $activeRemaining 格 · 点下方放块" else "$activeRemaining left · tap tray below"
+                                        },
+                                        fontSize = 10.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (activeRemaining == 0) CubeColors.AccentEmerald else CubeColors.AccentCyan,
+                                        maxLines = 2
+                                    )
+                                    Text(
+                                        text = if (activeTop) {
+                                            if (isZh) "前在下，按逆时针放入" else "Front down, CCW order"
+                                        } else {
+                                            if (isZh) "翻看底面，前在上" else "Flipped up, Front on top"
+                                        },
+                                        fontSize = 9.5.sp,
+                                        color = CubeColors.TextMuted,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Sq1MicroRotateButton(label = "↺ -30°", enabled = true, modifier = Modifier.weight(1f)) {
+                                        if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRotateLayer(activeTop, -1)
+                                    }
+                                    Sq1MicroRotateButton(label = "↻ +30°", enabled = true, modifier = Modifier.weight(1f)) {
+                                        if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onRotateLayer(activeTop, 1)
+                                    }
+                                }
+
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                                    Sq1MicroRotateButton(
+                                        label = if (isZh) "撤回一块" else "Undo 1",
+                                        enabled = activeList.isNotEmpty(),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        if (activeList.isNotEmpty()) onRemovePiece(activeTop, activeList.lastIndex)
+                                    }
+                                    Sq1MicroRotateButton(
+                                        label = if (isZh) "清空本层" else "Clear",
+                                        enabled = activeList.isNotEmpty(),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onClearActiveLayer(activeTop)
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(30.dp)
+                                        .clip(RoundedCornerShape(9.dp))
+                                        .background(if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber.copy(alpha = 0.2f) else CubeColors.SurfaceElevated)
+                                        .border(
+                                            1.dp,
+                                            if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber else CubeColors.BorderHairline,
+                                            RoundedCornerShape(9.dp)
+                                        )
+                                        .clickable {
+                                            if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onToggleEquator()
+                                        }
+                                        .padding(horizontal = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.Center
+                                ) {
+                                    Text(
+                                        text = "${fs.editSq1Equator}: ${if (uiState.square1EditEquatorFlipped) fs.editSq1EquatorFlipped else fs.editSq1EquatorNormal}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (uiState.square1EditEquatorFlipped) CubeColors.AccentAmber else CubeColors.TextPrimary,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -704,7 +786,9 @@ fun Square1EditScreen(
                                         canFit = activeRemaining >= 2,
                                         onClick = {
                                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val placedSlot = nextSlotIndex
                                             onAppendPiece(pid)
+                                            if (placedSlot >= 0) glController.flashSquare1Slot(activeTop, placedSlot)
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -729,7 +813,9 @@ fun Square1EditScreen(
                                         canFit = activeRemaining >= 1,
                                         onClick = {
                                             if (uiState.uiHapticActive) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            val placedSlot = nextSlotIndex
                                             onAppendPiece(pid)
+                                            if (placedSlot >= 0) glController.flashSquare1Slot(activeTop, placedSlot)
                                         },
                                         modifier = Modifier.weight(1f)
                                     )
@@ -744,18 +830,16 @@ fun Square1EditScreen(
 
             if (isTabletLandscape) {
                 Row(modifier = Modifier.fillMaxSize().weight(1f), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Box(modifier = Modifier.weight(1.25f).fillMaxHeight(), contentAlignment = Alignment.Center) {
-                        disksSection(Modifier.fillMaxWidth())
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                        pieceControlsSection()
+                    previewPane(Modifier.weight(1.05f).fillMaxHeight().padding(bottom = 12.dp))
+                    Box(modifier = Modifier.weight(1.1f).fillMaxHeight()) {
+                        assemblyControls()
                     }
                 }
             } else {
-                disksSection(Modifier.fillMaxWidth())
+                previewPane(Modifier.fillMaxWidth().weight(0.60f))
                 Spacer(modifier = Modifier.height(8.dp))
                 Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
-                    pieceControlsSection()
+                    assemblyControls()
                 }
             }
         }
@@ -838,6 +922,7 @@ private fun Square1LayerDisk(
     label: String,
     pieces: List<Int>,
     pieceStarts: List<Pair<Int, Int>>?,
+    nextSlotIndex: Int = -1,
     isTop: Boolean,
     isZh: Boolean,
     isActive: Boolean,
@@ -869,7 +954,7 @@ private fun Square1LayerDisk(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .pointerInput(pieces, pieceStarts, isActive) {
+                .pointerInput(pieces, pieceStarts, isActive, isTop) {
                     detectTapGestures { pos ->
                         onSelectDisk()
                         val cx = size.width * 0.5f
@@ -879,7 +964,8 @@ private fun Square1LayerDisk(
                         val r = hypot(dx, dy)
                         val maxR = minOf(size.width, size.height) * 0.44f
                         if (r > maxR * 0.14f && r < maxR * 1.15f) {
-                            var angDeg = Math.toDegrees(atan2(dx.toDouble(), dy.toDouble()))
+                            // Natural view: Top U has Front down (atan2(dx, dy)); Bottom D flipped up has Front up (atan2(dx, -dy))
+                            var angDeg = Math.toDegrees(atan2(dx.toDouble(), if (isTop) dy.toDouble() else -dy.toDouble()))
                             if (angDeg < 0.0) angDeg += 360.0
                             val rel = ((angDeg - 15.0 + 360.0) % 360.0)
                             val slot = (rel / 30.0).toInt().coerceIn(0, 11)
@@ -918,10 +1004,14 @@ private fun Square1LayerDisk(
 
                 fun ptAt(r: Float, deg: Double): Offset {
                     val rad = deg * PI / 180.0
-                    return Offset(cx + (r * sin(rad)).toFloat(), cy + (r * cos(rad)).toFloat())
+                    val ySign = if (isTop) 1.0 else -1.0
+                    return Offset(
+                        cx + (r * sin(rad)).toFloat(),
+                        cy + (r * cos(rad) * ySign).toFloat()
+                    )
                 }
 
-                // Draw dashed placeholder wedges for unfilled slots
+                // Draw dashed placeholder wedges for unfilled slots (+ bright cyan highlight on nextSlotIndex)
                 val renderPairs: List<Pair<Int, Int>> = if (pieceStarts != null && pieceStarts.size == pieces.size) {
                     pieceStarts
                 } else {
@@ -941,6 +1031,7 @@ private fun Square1LayerDisk(
                     if (occupied[slot]) continue
                     val a0 = 15.0 + slot * 30.0
                     val a1 = a0 + 30.0
+                    val isNext = slot == nextSlotIndex
                     val p = Path().apply {
                         moveTo(cx, cy)
                         val v0 = ptAt(baseR, a0)
@@ -949,11 +1040,14 @@ private fun Square1LayerDisk(
                         lineTo(v1.x, v1.y)
                         close()
                     }
-                    drawPath(p, Color(0x1894A3B8))
+                    drawPath(p, if (isNext) Color(0x4438BDF8) else Color(0x1894A3B8))
                     drawPath(
                         p,
-                        Color(0x4494A3B8),
-                        style = Stroke(width = 1.4f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f)))
+                        if (isNext) Color(0xFF38BDF8) else Color(0x4494A3B8),
+                        style = Stroke(
+                            width = if (isNext) 2.4f else 1.4f,
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 5f))
+                        )
                     )
                 }
 
@@ -1019,7 +1113,7 @@ private fun Square1LayerDisk(
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f))
                 )
 
-                // Cyan start dot (+15°) + CCW arc arrow pointing toward +45°
+                // Cyan start dot (+15°) + direction arc arrow pointing toward +45°
                 val startDot = ptAt(outerBandR * 1.11f, 15.0)
                 drawCircle(color = Color(0xFF0EA5E9), radius = 4.2f, center = startDot)
                 drawCircle(color = Color.White, radius = 1.6f, center = startDot)
@@ -1043,17 +1137,17 @@ private fun Square1LayerDisk(
                 drawPath(head, Color(0xFF0EA5E9))
             }
 
-            // Compass labels (B top, F bottom, L left, R right)
+            // Compass labels (Top U: B top, F bottom; Bottom D flipped up: F top, B bottom)
             val compassColor = CubeColors.TextMuted
             Text(
-                text = if (isZh) "后" else "B",
+                text = if (isTop) (if (isZh) "后" else "B") else (if (isZh) "前" else "F"),
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = compassColor,
                 modifier = Modifier.align(Alignment.TopCenter).padding(top = 1.dp)
             )
             Text(
-                text = if (isZh) "前" else "F",
+                text = if (isTop) (if (isZh) "前" else "F") else (if (isZh) "后" else "B"),
                 fontSize = 8.5.sp,
                 fontWeight = FontWeight.Bold,
                 color = compassColor,

@@ -12,7 +12,9 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -86,7 +88,7 @@ private fun filterAlgorithms(
         all.filter { !it.isAdvanced }
     } else {
         val advanced = all.filter { it.isAdvanced }
-        if (puzzle == PuzzleType.CUBE_3 && cfopFilter != null) {
+        if (cfopFilter != null) {
             advanced.filter { it.category == cfopFilter }
         } else {
             advanced
@@ -304,20 +306,23 @@ fun LearnScreen(
                 }
                 val tabGridState = if (tab == 0) beginnerGridState else advancedGridState
 
+                val availableCategories = remember(selectedPuzzle) {
+                    listOf(AlgorithmCategory.F2L, AlgorithmCategory.OLL, AlgorithmCategory.PLL).filter { cat ->
+                        AlgorithmLibrary.forPuzzle(selectedPuzzle).any { it.isAdvanced && it.category == cat }
+                    }
+                }
+
                 Column(modifier = Modifier.fillMaxSize()) {
-                    if (selectedPuzzle == PuzzleType.CUBE_3 && tab == 1) {
+                    if (tab == 1 && availableCategories.size >= 2) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
                                 .padding(start = 20.dp, end = 20.dp, bottom = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            val filters = listOf(
-                                null to fs.learnAll,
-                                AlgorithmCategory.F2L to "F2L",
-                                AlgorithmCategory.OLL to "OLL",
-                                AlgorithmCategory.PLL to "PLL"
-                            )
+                            val filters = listOf(null to fs.learnAll) +
+                                availableCategories.map { cat -> cat to fs.learnFilterLabel(selectedPuzzle, cat) }
                             for ((cat, label) in filters) {
                                 val selected = cfopFilter == cat
                                 Box(
@@ -341,7 +346,8 @@ fun LearnScreen(
                                         text = label,
                                         fontSize = 12.sp,
                                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (selected) CubeColors.PillSelectedText else CubeColors.TextSecondary
+                                        color = if (selected) CubeColors.PillSelectedText else CubeColors.TextSecondary,
+                                        maxLines = 1
                                     )
                                 }
                             }

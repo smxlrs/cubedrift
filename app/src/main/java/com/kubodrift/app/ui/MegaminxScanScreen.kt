@@ -1,9 +1,7 @@
 package com.kubodrift.app.ui
 
-import android.Manifest
-import android.content.pm.PackageManager
-import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.contract.ActivityResultContracts
+import android.util.Log
+import com.kubodrift.app.i18n.featureStringsFor
 import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
 import androidx.camera.core.ImageAnalysis
@@ -140,19 +138,8 @@ private fun MegaminxScanScreenContent(
     val radiusFrac = 0.36f
     val centerYFrac = 0.48f
 
-    var hasPermission by remember {
-        mutableStateOf(
-            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
-                PackageManager.PERMISSION_GRANTED
-        )
-    }
-    val permissionLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.RequestPermission()
-    ) { granted -> hasPermission = granted }
-
-    LaunchedEffect(Unit) {
-        if (!hasPermission) permissionLauncher.launch(Manifest.permission.CAMERA)
-    }
+    val permState = rememberCameraPermissionState()
+    val hasPermission = permState.hasPermission
 
     var camera by remember { mutableStateOf<Camera?>(null) }
     var torchOn by remember { mutableStateOf(false) }
@@ -196,6 +183,8 @@ private fun MegaminxScanScreenContent(
     }
 
     // Warm paused 3D overlay driving smooth 120Hz dodecahedron face-to-face transitions
+    val fs = remember(strings.language) { featureStringsFor(strings.language) }
+    var cameraInitFailed by remember { mutableStateOf(false) }
     val transitionController = rememberCubeGlController()
     var lastVisualFace by remember { mutableStateOf(activeFace) }
     var displayFrameFace by remember { mutableStateOf(activeFace) }
@@ -204,7 +193,7 @@ private fun MegaminxScanScreenContent(
     var overlayAlphaTarget by remember { mutableStateOf(0f) }
     val overlayAlpha by animateFloatAsState(
         targetValue = overlayAlphaTarget,
-        animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = if (overlayAlphaTarget > 0.5f) 200 else 280, easing = FastOutSlowInEasing),
         label = "MegaScanTransitionAlpha"
     )
     var sweepTrigger by remember { mutableIntStateOf(0) }
@@ -250,11 +239,11 @@ private fun MegaminxScanScreenContent(
     }
 
     // Auto-capture loop verifying center matches expected face color
-    LaunchedEffect(autoCaptureEnabled, activeFace, isTransitioning) {
+    LaunchedEffect(autoCaptureEnabled, activeFace, isTransitioning, hasPermission) {
         stableFrames = 0
         prevLabRef = null
         wrongFaceWarning = null
-        if (!autoCaptureEnabled) return@LaunchedEffect
+        if (!autoCaptureEnabled || !hasPermission) return@LaunchedEffect
         while (autoCaptureEnabled && !isTransitioning) {
             delay(180L)
             val samples = latestLabRef.get() ?: continue
@@ -315,37 +304,37 @@ private fun MegaminxScanScreenContent(
                         scaleType = PreviewView.ScaleType.FILL_CENTER
                         val providerFuture = ProcessCameraProvider.getInstance(ctx)
                         providerFuture.addListener({
-                            val provider = providerFuture.get()
-                            val preview = Preview.Builder().build().also {
-                                it.surfaceProvider = surfaceProvider
-                            }
-                            val analysis = ImageAnalysis.Builder()
-                                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                                .build()
-                            analysis.setAnalyzer(analyzerExecutor) { image ->
-                                try {
-                                    if (viewSize.width > 0 && viewSize.height > 0) {
-                                        val sampledFace = activeFaceRef.get()
-                                        val sampled = YuvGridSampler.sampleMegaminxFace(
-                                            image = image,
-                                            viewWidth = viewSize.width.toFloat(),
-                                            viewHeight = viewSize.height.toFloat(),
-                                            pentagonVerticesNorm = MegaminxFace.faceVertices2D(sampledFace),
-                                            radiusFractionOfMinDim = radiusFrac,
-                                            centerYFraction = centerYFrac
-                                        )
-                                        if (sampled != null && sampled.size == 11) {
-                                            latestLabRef.set(sampled)
-                                            livePreviewColors = ColorClassifier.previewMegaminxFace(
-                                                sampled, livePrototypesRef.get(), scanProfileRef.get()
-                                            )
-                                        }
-                                    }
-                                } finally {
-                                    image.close()
-                                }
-                            }
                             try {
+                                val provider = providerFuture.get()
+                                val preview = Preview.Builder().build().also {
+                                    it.surfaceProvider = surfaceProvider
+                                }
+                                val analysis = ImageAnalysis.Builder()
+                                    .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                                    .build()
+                                analysis.setAnalyzer(analyzerExecutor) { image ->
+                                    try {
+                                        if (viewSize.width > 0 && viewSize.height > 0) {
+                                            val sampledFace = activeFaceRef.get()
+                                            val sampled = YuvGridSampler.sampleMegaminxFace(
+                                                image = image,
+                                                viewWidth = viewSize.width.toFloat(),
+                                                viewHeight = viewSize.height.toFloat(),
+                                                pentagonVerticesNorm = MegaminxFace.faceVertices2D(sampledFace),
+                                                radiusFractionOfMinDim = radiusFrac,
+                                                centerYFraction = centerYFrac
+                                            )
+                                            if (sampled != null && sampled.size == 11) {
+                                                latestLabRef.set(sampled)
+                                                livePreviewColors = ColorClassifier.previewMegaminxFace(
+                                                    sampled, livePrototypesRef.get(), scanProfileRef.get()
+                                                )
+                                            }
+                                        }
+                                    } finally {
+                                        image.close()
+                                    }
+                                }
                                 provider.unbindAll()
                                 camera = provider.bindToLifecycle(
                                     lifecycleOwner,
@@ -353,26 +342,18 @@ private fun MegaminxScanScreenContent(
                                     preview,
                                     analysis
                                 )
-                            } catch (_: Exception) {
+                                cameraInitFailed = false
+                            } catch (e: Exception) {
+                                Log.e("MegaminxScanScreen", "Camera bind failed", e)
+                                cameraInitFailed = true
                             }
                         }, ContextCompat.getMainExecutor(ctx))
                     }
                 },
                 modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Text(
-                    text = strings.scanPermBody,
-                    color = CubeColors.TextSecondary,
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.padding(32.dp)
-                )
-            }
-        }
 
-        // Warm 3D dodecahedron face transition overlay (pre-colored fixed centers + scanned faces)
+            // Warm 3D dodecahedron face transition overlay (pre-colored fixed centers + scanned faces)
         Cube3DView(
             state = CubeState.SOLVED,
             animationRequest = null,
@@ -490,6 +471,23 @@ private fun MegaminxScanScreenContent(
                     .background(Color.White.copy(alpha = flashAlpha.value))
             )
         }
+        } else {
+            CameraPermissionPrompt(
+                isPermanentlyDenied = permState.isPermanentlyDenied,
+                onRequestOrOpenSettings = permState.requestOrOpenSettings,
+                onOpenManualEdit = onOpenManualEdit,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
+
+        if (hasPermission && cameraInitFailed && !isTransitioning) {
+            CameraInitErrorOverlay(
+                message = fs.scanCameraInitFailed,
+                manualLabel = strings.manualInput,
+                onOpenManualEdit = onOpenManualEdit,
+                modifier = Modifier.align(Alignment.Center)
+            )
+        }
 
         // Chrome overlay
         Column(
@@ -514,19 +512,21 @@ private fun MegaminxScanScreenContent(
                         onClick = onBack
                     )
                     Spacer(modifier = Modifier.weight(1f))
-                    InteractiveCircleButton(
-                        icon = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
-                        contentDescription = "Flash",
-                        size = 40.dp,
-                        iconSize = 19.dp,
-                        tint = if (torchOn) Color(0xFFFACC15) else Color.White,
-                        onClick = {
-                            val next = !torchOn
-                            torchOn = next
-                            camera?.cameraControl?.enableTorch(next)
-                        }
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    if (hasPermission) {
+                        InteractiveCircleButton(
+                            icon = if (torchOn) Icons.Rounded.FlashOn else Icons.Rounded.FlashOff,
+                            contentDescription = "Flash",
+                            size = 40.dp,
+                            iconSize = 19.dp,
+                            tint = if (torchOn) Color(0xFFFACC15) else Color.White,
+                            onClick = {
+                                val next = !torchOn
+                                torchOn = next
+                                camera?.cameraControl?.enableTorch(next)
+                            }
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                    }
                     InteractiveCircleButton(
                         icon = Icons.Rounded.Edit,
                         contentDescription = strings.manualInput,
@@ -536,6 +536,7 @@ private fun MegaminxScanScreenContent(
                     )
                 }
 
+                if (hasPermission) {
                 // Active face guidance card
                 Row(
                     modifier = Modifier
@@ -577,8 +578,10 @@ private fun MegaminxScanScreenContent(
                         }
                     }
                 }
+                }
             }
 
+            if (hasPermission) {
             Column(
                 modifier = Modifier.fillMaxWidth().padding(bottom = if (isTabletLandscape) 8.dp else 14.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -686,6 +689,7 @@ private fun MegaminxScanScreenContent(
                         color = if (autoCaptureEnabled) Color(0xFF94A3B8) else Color.White
                     )
                 }
+            }
             }
         }
     }
